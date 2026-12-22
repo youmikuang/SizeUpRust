@@ -1,0 +1,106 @@
+# ~/.config/sizeup-rust/config.toml
+# SizeUp Rust 复刻版默认配置文件
+
+[general]
+# ---- Application ----
+# 启动应用时是否打开偏好设置窗口
+show_preferences_on_launch = false
+# 界面语言："system"（跟随系统）/ "en" / "zh"
+language = "zh"
+
+# ---- Appearance ----
+# 是否在菜单栏显示图标（对应原版「Show SizeUp in Menu Bar」）。
+# 设为 false 后仍可通过快捷键使用所有动作。
+show_in_menu_bar = true
+# 执行动作时，在窗口目标位置短暂显示一个半透明高亮框（对应原版「Show Visual Action Overlay」）
+show_action_overlay = true
+# 偏好设置窗口中显示工具提示
+show_tooltips = true
+# 自动检查更新
+check_updates = false
+
+# ---- 连续按同一方向键时，是否在 1/2 -> 1/3 -> 2/3 宽度/高度之间循环切换 ----
+enable_thirds_cycling = true
+
+# ---- Center（居中）动作的尺寸模式 ----
+# "keep"     : 保持窗口原有尺寸
+# "absolute" : 调整为固定像素尺寸，使用 center_width / center_height
+# "relative" : 按屏幕可用区域的比例缩放，使用 center_width_ratio / center_height_ratio（原版默认）
+center_resize_mode = "relative"
+# absolute 模式下的像素尺寸
+center_width = 800.0
+center_height = 600.0
+# relative 模式下的比例
+center_width_ratio = 0.70
+center_height_ratio = 0.75
+
+[behavior]
+# ---- 对应原版 SizeUp「Advanced」面板 ----
+# 以下均为 "best effort"：尽力做到，但部分窗口本身不服从尺寸调整。
+#
+# 若应用拒绝把窗口缩放到目标尺寸（实际尺寸明显小于目标），按实际尺寸重新居中
+center_if_not_fully_resized = true
+# 布局后若窗口超出当前屏幕可见区域，尽量把它拉回屏幕内
+keep_in_bounds = true
+# 调整尺寸时把窗口的侧边抽屉（AXDrawer）考虑在内
+account_for_drawers = true
+# 移动到其他显示器时按屏幕比例缩放窗口
+resize_proportionally = false
+
+[margins]
+# 屏幕四周边距（像素），方便点击桌面图标或避免贴边
+screen_top = 8
+screen_bottom = 8
+screen_left = 8
+screen_right = 8
+# 是否启用屏幕边缘边距
+screen_enabled = true
+
+# 相邻窗口之间的间距（像素），避免窗口阴影重叠
+window_gap = 8
+# 是否启用窗口间距
+partition_enabled = true
+
+[partitions]
+# 分屏分界线位置（百分数）。50 表示均分。
+# 二分屏：左右 / 上下
+split_vertical = 50
+split_horizontal = 50
+# 四分屏：左右 / 上下
+quarter_vertical = 50
+quarter_horizontal = 50
+
+[shortcuts]
+# 全局快捷键总开关（对应原版「Enable Shortcuts」）。设为 false 时注销全部快捷键，菜单仍可使用。
+enabled = true
+# 不在菜单栏菜单中显示的动作（动作 id），例如 ["space_above", "space_below"]
+hidden = []
+
+# --- 二分屏 (Split Screen) ---
+left = "Ctrl+Alt+Cmd+Left"
+right = "Ctrl+Alt+Cmd+Right"
+up = "Ctrl+Alt+Cmd+Up"
+down = "Ctrl+Alt+Cmd+Down"
+
+# --- 四分屏 (Quarter Screen / Quadrants) ---
+# 与原版 SizeUp 默认值一致：Shift+Ctrl+Alt + 方向键（顺时针）
+upper_left = "Shift+Ctrl+Alt+Left"
+upper_right = "Shift+Ctrl+Alt+Up"
+lower_right = "Shift+Ctrl+Alt+Right"
+lower_left = "Shift+Ctrl+Alt+Down"
+
+# --- Spaces 动作（发送窗口到相邻的桌面空间）---
+# 与原版 SizeUp 默认值一致：Ctrl+Cmd + 方向键；留空字符串 "" 表示不绑定（菜单项仍显示）
+space_prev = "Ctrl+Cmd+Left"
+space_next = "Ctrl+Cmd+Right"
+space_above = "Ctrl+Cmd+Up"
+space_below = "Ctrl+Cmd+Down"
+
+# --- 常用窗口动作 (Other Actions) ---
+full_screen = "Ctrl+Alt+Cmd+M"
+center = "Ctrl+Alt+Cmd+C"
+snap_back = "Ctrl+Alt+Cmd+Slash"
+
+# --- 跨显示器移动 (Multi-Monitor) ---
+next_monitor = "Ctrl+Alt+Right"
+prev_monitor = "Ctrl+Alt+Left"

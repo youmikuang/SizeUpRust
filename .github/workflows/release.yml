@@ -1,0 +1,216 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build macOS Apps
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      # =====================================================================
+      # 个性化版（Personal / 默认 feature）
+      # =====================================================================
+      - name: Build Personal — Apple Silicon
+        run: cargo build --release --target aarch64-apple-darwin
+
+      - name: Build Personal — Intel
+        run: cargo build --release --target x86_64-apple-darwin
+
+      - name: Bundle Personal app
+        run: |
+          APP_DIR="SizeUpRust.app"
+          VERSION=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+          lipo -create \
+            "target/aarch64-apple-darwin/release/sizeup-rust" \
+            "target/x86_64-apple-darwin/release/sizeup-rust" \
+            -output "$APP_DIR/Contents/MacOS/SizeUpRust"
+          chmod +x "$APP_DIR/Contents/MacOS/SizeUpRust"
+
+          # Icon
+          ICONSET_DIR="AppIcon-personal.iconset"
+          mkdir -p "$ICONSET_DIR"
+          "target/aarch64-apple-darwin/release/sizeup-rust" --dump-icon "$ICONSET_DIR"
+          iconutil -c icns "$ICONSET_DIR" -o "$APP_DIR/Contents/Resources/AppIcon.icns"
+          rm -rf "$ICONSET_DIR"
+
+          # Resources
+          cp "assets/about/Credits.rtf" "$APP_DIR/Contents/Resources/"
+          cp "assets/app/icon_8192x8192.png" "$APP_DIR/Contents/Resources/AppIcon-8k.png"
+
+          # Info.plist
+          cat > "$APP_DIR/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleName</key>
+              <string>SizeUpRust</string>
+              <key>CFBundleDisplayName</key>
+              <string>SizeUpRust</string>
+              <key>CFBundleIdentifier</key>
+              <string>com.sizeuprust-personal.app</string>
+              <key>CFBundleVersion</key>
+              <string>${VERSION}</string>
+              <key>CFBundleShortVersionString</key>
+              <string>${VERSION}</string>
+              <key>CFBundlePackageType</key>
+              <string>APPL</string>
+              <key>CFBundleExecutable</key>
+              <string>SizeUpRust</string>
+              <key>CFBundleIconFile</key>
+              <string>AppIcon</string>
+              <key>LSMinimumSystemVersion</key>
+              <string>12.0</string>
+              <key>LSUIElement</key>
+              <true/>
+              <key>NSHighResolutionCapable</key>
+              <true/>
+          </dict>
+          </plist>
+          EOF
+
+          codesign --force --deep --sign - --identifier "com.sizeuprust-personal.app" "$APP_DIR"
+
+      - name: Create Personal DMG
+        run: |
+          APP_DIR="SizeUpRust.app"
+          DMG_NAME="SizeUpRust-${{ github.ref_name }}.dmg"
+          mkdir -p dmg_temp_personal
+          cp -R "$APP_DIR" dmg_temp_personal/
+          ln -s /Applications dmg_temp_personal/Applications
+          hdiutil create -volname "SizeUpRust" \
+            -srcfolder dmg_temp_personal \
+            -ov -format UDZO "$DMG_NAME"
+          rm -rf dmg_temp_personal
+
+      # =====================================================================
+      # 经典复刻版（Classic，--features classic）
+      # =====================================================================
+      - name: Build Classic — Apple Silicon
+        run: cargo build --release --features classic --target aarch64-apple-darwin
+
+      - name: Build Classic — Intel
+        run: cargo build --release --features classic --target x86_64-apple-darwin
+
+      - name: Bundle Classic app
+        run: |
+          APP_DIR="SizeUpRust-Classic.app"
+          VERSION=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+          lipo -create \
+            "target/aarch64-apple-darwin/release/sizeup-rust" \
+            "target/x86_64-apple-darwin/release/sizeup-rust" \
+            -output "$APP_DIR/Contents/MacOS/SizeUpRust"
+          chmod +x "$APP_DIR/Contents/MacOS/SizeUpRust"
+
+          # Icon
+          ICONSET_DIR="AppIcon-classic.iconset"
+          mkdir -p "$ICONSET_DIR"
+          "target/aarch64-apple-darwin/release/sizeup-rust" --dump-icon "$ICONSET_DIR"
+          iconutil -c icns "$ICONSET_DIR" -o "$APP_DIR/Contents/Resources/AppIcon.icns"
+          rm -rf "$ICONSET_DIR"
+
+          # Resources
+          cp "assets/about/Credits.rtf" "$APP_DIR/Contents/Resources/"
+          cp "assets/app/icon_8192x8192.png" "$APP_DIR/Contents/Resources/AppIcon-8k.png"
+
+          # Info.plist
+          cat > "$APP_DIR/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleName</key>
+              <string>SizeUpRust</string>
+              <key>CFBundleDisplayName</key>
+              <string>SizeUpRust Classic</string>
+              <key>CFBundleIdentifier</key>
+              <string>com.sizeup-rust.app</string>
+              <key>CFBundleVersion</key>
+              <string>${VERSION}</string>
+              <key>CFBundleShortVersionString</key>
+              <string>${VERSION}</string>
+              <key>CFBundlePackageType</key>
+              <string>APPL</string>
+              <key>CFBundleExecutable</key>
+              <string>SizeUpRust</string>
+              <key>CFBundleIconFile</key>
+              <string>AppIcon</string>
+              <key>LSMinimumSystemVersion</key>
+              <string>12.0</string>
+              <key>LSUIElement</key>
+              <true/>
+              <key>NSHighResolutionCapable</key>
+              <true/>
+          </dict>
+          </plist>
+          EOF
+
+          codesign --force --deep --sign - --identifier "com.sizeup-rust.app" "$APP_DIR"
+
+      - name: Create Classic DMG
+        run: |
+          APP_DIR="SizeUpRust-Classic.app"
+          DMG_NAME="SizeUpRust-Classic-${{ github.ref_name }}.dmg"
+          mkdir -p dmg_temp_classic
+          cp -R "$APP_DIR" dmg_temp_classic/
+          ln -s /Applications dmg_temp_classic/Applications
+          hdiutil create -volname "SizeUpRust Classic" \
+            -srcfolder dmg_temp_classic \
+            -ov -format UDZO "$DMG_NAME"
+          rm -rf dmg_temp_classic
+
+      - name: Upload DMG artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SizeUpRust-${{ github.ref_name }}
+          path: SizeUpRust*.dmg
+          retention-days: 30
+
+  release:
+    name: Create GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+
+    steps:
+      - name: Download DMG artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: SizeUpRust-${{ github.ref_name }}
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: SizeUpRust*.dmg
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
