@@ -12,6 +12,7 @@ VERSIONLOG.md 只保留当前版本的内容，并保留 `## <版本号>` 标题
 
 ## 0.1.1 — 2026-12-22
 
+- e667b88 feat: Release 说明与关于窗口展示 VERSIONLOG，安装窗口改用带背景图的布局，Classic 版更名为 SizeUpRust
 - f6911f7 release: 0.1.1
 - 749a2f8 docs: 添加 README
 - 64685d7 ci: 为发布任务授予 contents 写权限，修复创建 Release 返回 403

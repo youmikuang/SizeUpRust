@@ -70,7 +70,7 @@ enum AppEvent {
     /// 用系统默认浏览器 / 邮件客户端打开链接
     OpenURL(String),
     /// 检查 GitHub Releases 的结果
-    UpdateCheckResult(String),
+    UpdateCheckResult(Box<UpdateResult>, bool),
 }
 
 /// 生成 iconutil 兼容的 `.iconset` 目录（供 `build_app.sh` 打包为 `AppIcon.icns`）
@@ -247,14 +247,11 @@ fn main() {
     }
 
     // 启动时自动检查更新（对应 General → Check for Updates Automatically）
-    if let Some(lang_update) = {
-        let cfg = config.lock().unwrap();
-        cfg.general.check_updates.then(|| ui_lang(&cfg))
-    } {
+    if config.lock().unwrap().general.check_updates {
         let tx_update = tx.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(1500));
-            check_updates_async(tx_update, lang_update);
+            check_updates_async(tx_update, false);
         });
     }
 
@@ -557,12 +554,16 @@ fn main() {
                 let _ = std::process::Command::new("open").arg(&url).spawn();
             }
             Event::UserEvent(AppEvent::CheckUpdates) => {
-                let lang = ui_lang(&config.lock().unwrap());
-                check_updates_async(tx.clone(), lang);
+                check_updates_async(tx.clone(), true);
             }
-            Event::UserEvent(AppEvent::UpdateCheckResult(message)) => {
-                log_line(&log, &format!("检查更新结果: {message}"));
-                show_alert("SizeUpRust", &message);
+            Event::UserEvent(AppEvent::UpdateCheckResult(result, manual)) => {
+                log_line(&log, &format!("检查更新结果: {result:?}（手动：{manual}）"));
+                // 启动时的自动检查只在有新版本时提示，已是最新或请求失败都保持静默，
+                // 避免每次启动都弹出提示框
+                if manual || matches!(&*result, UpdateResult::Update(_)) {
+                    let lang = ui_lang(&config.lock().unwrap());
+                    show_update_alert(lang, &result);
+                }
             }
             Event::UserEvent(AppEvent::Quit) => {
                 *control_flow = ControlFlow::Exit;
@@ -942,15 +943,43 @@ fn show_about_panel(mtm: MainThreadMarker, lang: Lang) {
 }
 
 /// 系统警告框（主线程调用）
-fn show_alert(title: &str, message: &str) {
-    use objc2_app_kit::NSAlert;
+/// 展示检查更新结果。发现新版本时提供「下载更新」按钮，直接打开发布页面。
+fn show_update_alert(lang: Lang, result: &UpdateResult) {
+    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertStyle};
     use objc2_foundation::NSString;
     let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    let current = env!("CARGO_PKG_VERSION");
     let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(title));
-    alert.setInformativeText(&NSString::from_str(message));
-    alert.setAlertStyle(objc2_app_kit::NSAlertStyle::Informational);
-    alert.runModal();
+    alert.setAlertStyle(NSAlertStyle::Informational);
+    let open_releases = match result {
+        UpdateResult::Update(tag) => {
+            alert.setMessageText(&NSString::from_str(&tr(lang, "update.title").replace("{version}", tag)));
+            alert.setInformativeText(&NSString::from_str(
+                &tr(lang, "update.available").replace("{current}", current),
+            ));
+            alert.addButtonWithTitle(&NSString::from_str(tr(lang, "update.download")));
+            alert.addButtonWithTitle(&NSString::from_str(tr(lang, "update.later")));
+            true
+        }
+        UpdateResult::UpToDate => {
+            alert.setMessageText(&NSString::from_str(tr(lang, "update.latest_title")));
+            alert.setInformativeText(&NSString::from_str(&tr(lang, "update.latest").replace("{version}", current)));
+            false
+        }
+        UpdateResult::NoReleases => {
+            alert.setMessageText(&NSString::from_str(tr(lang, "update.none_title")));
+            alert.setInformativeText(&NSString::from_str(&tr(lang, "update.none").replace("{url}", RELEASES_URL)));
+            false
+        }
+        UpdateResult::Failed => {
+            alert.setMessageText(&NSString::from_str(tr(lang, "update.failed_title")));
+            alert.setInformativeText(&NSString::from_str(&tr(lang, "update.failed").replace("{url}", RELEASES_URL)));
+            false
+        }
+    };
+    if open_releases && alert.runModal() == NSAlertFirstButtonReturn {
+        let _ = std::process::Command::new("open").arg(RELEASES_URL).spawn();
+    }
 }
 
 /// 构建菜单栏菜单（结构对照原版 SizeUp 菜单：分组 + 图标 + 快捷键）
@@ -1097,39 +1126,56 @@ fn is_newer_version(latest: &str, current: &str) -> bool {
 }
 
 /// 异步检查 GitHub Releases：只依赖系统 curl，不引入额外网络库。
-fn check_updates_async(tx: mpsc::Sender<AppEvent>, lang: Lang) {
+///
+/// `manual = true` 为用户主动点击「检查更新」，结果无论如何都会提示；
+/// `manual = false` 为启动时的自动检查，只在发现新版本时提示。
+fn check_updates_async(tx: mpsc::Sender<AppEvent>, manual: bool) {
     std::thread::spawn(move || {
-        const RELEASES: &str = "https://github.com/youmikuang/SizeUpRust/releases";
-        let message = match std::process::Command::new("curl")
-            .args(["-fsSL", "--max-time", "10", "https://api.github.com/repos/youmikuang/SizeUpRust/releases/latest"])
-            .output()
-        {
-            Ok(out) if out.status.success() => {
-                let body = String::from_utf8_lossy(&out.stdout);
-                let tag = body
-                    .find("\"tag_name\": \"")
-                    .and_then(|p| {
-                        // `"tag_name": "` 共 13 字节，值从 p + 13 开始
-                        let rest = &body[p + 13..];
-                        rest.find('"').map(|end| rest[..end].to_string())
-                    });
-                match tag {
-                    Some(tag) => {
-                        if is_newer_version(&tag, env!("CARGO_PKG_VERSION")) {
-                            tr(lang, "update.available")
-                                .replace("{version}", &tag)
-                                .replace("{url}", RELEASES)
-                        } else {
-                            tr(lang, "update.latest").to_string()
-                        }
-                    }
-                    None => tr(lang, "update.none").replace("{url}", RELEASES),
-                }
-            }
-            _ => tr(lang, "update.failed").replace("{url}", RELEASES),
+        let result = match latest_release_tag() {
+            Ok(Some(tag)) if is_newer_version(&tag, env!("CARGO_PKG_VERSION")) => UpdateResult::Update(tag),
+            Ok(Some(_)) => UpdateResult::UpToDate,
+            Ok(None) => UpdateResult::NoReleases,
+            Err(()) => UpdateResult::Failed,
         };
-        let _ = tx.send(AppEvent::UpdateCheckResult(message));
+        let _ = tx.send(AppEvent::UpdateCheckResult(Box::new(result), manual));
     });
+}
+
+const RELEASES_URL: &str = "https://github.com/youmikuang/SizeUpRust/releases";
+const LATEST_RELEASE_URL: &str = "https://github.com/youmikuang/SizeUpRust/releases/latest";
+
+/// 查询最新 Release 的标签（如 `v0.2.0`）；没有任何 Release 时返回 `Ok(None)`。
+///
+/// 不使用 GitHub API：匿名调用每个 IP 每小时只有 60 次限额，很容易被限流返回 403。
+/// `/releases/latest` 会跳转到 `/releases/tag/<标签>`，读取跳转后的地址即可，不受限额影响。
+fn latest_release_tag() -> Result<Option<String>, ()> {
+    let out = std::process::Command::new("curl")
+        .args(["-sSL", "-o", "/dev/null", "-w", "%{url_effective}", "--max-time", "10", LATEST_RELEASE_URL])
+        .output()
+        .map_err(|_| ())?;
+    if !out.status.success() {
+        return Err(());
+    }
+    Ok(tag_from_latest_url(String::from_utf8_lossy(&out.stdout).trim()))
+}
+
+/// 从 `/releases/latest` 最终跳转到的地址中取出标签；没有 Release 时地址中不含 `/tag/`。
+fn tag_from_latest_url(url: &str) -> Option<String> {
+    let tag = url.rsplit("/tag/").next()?.trim();
+    (tag != url && !tag.is_empty()).then(|| tag.to_string())
+}
+
+/// 检查更新的结果
+#[derive(Debug, Clone)]
+enum UpdateResult {
+    /// 发现新版本，值为 Release 标签（如 `v0.2.0`）
+    Update(String),
+    /// 已是最新版本
+    UpToDate,
+    /// 尚没有任何 Release
+    NoReleases,
+    /// 网络请求失败或响应无法解析
+    Failed,
 }
 
 #[cfg(test)]
@@ -1204,11 +1250,24 @@ mod tests {
     }
 
     #[test]
-    fn update_check_uses_github_releases() {
+    fn update_check_avoids_rate_limited_github_api() {
         let source = production_source();
-        assert!(source.contains("https://api.github.com/repos/youmikuang/SizeUpRust/releases/latest"));
-        assert!(source.contains("https://github.com/youmikuang/SizeUpRust/releases"));
-        assert!(source.contains("p + 13"), "tag_name 值应从模式长度 13 之后开始切片");
+        assert!(source.contains(LATEST_RELEASE_URL), "应通过 releases/latest 的跳转地址获取最新版本");
+        assert!(
+            !source.contains("api.github.com"),
+            "GitHub API 匿名调用每小时只有 60 次限额，不能用于检查更新"
+        );
+    }
+
+    #[test]
+    fn latest_tag_is_parsed_from_redirect_url() {
+        assert_eq!(
+            tag_from_latest_url("https://github.com/youmikuang/SizeUpRust/releases/tag/v0.2.0").as_deref(),
+            Some("v0.2.0")
+        );
+        // 没有任何 Release 时 latest 会跳到 /releases，不应被当成版本号
+        assert_eq!(tag_from_latest_url("https://github.com/youmikuang/SizeUpRust/releases"), None);
+        assert_eq!(tag_from_latest_url(""), None);
     }
 
     #[test]
