@@ -1,5 +1,5 @@
 //! 自定义 About 面板：上方应用图标、名称与版本（版本前 GitHub 图标可点击），
-//! 下方可滚动展示 `CHANGELOG.md` 中的更新内容。
+//! 下方可滚动展示 `VERSIONLOG.md` 中当前版本的更新内容。
 
 use std::cell::RefCell;
 
@@ -21,8 +21,8 @@ use objc2_foundation::{
 };
 
 const GITHUB_URL: &str = "https://github.com/youmikuang/SizeUpRust";
-/// 发版前把本次改动（commit 信息）写进 CHANGELOG.md，About 窗口直接展示
-const CHANGELOG: &str = include_str!("../CHANGELOG.md");
+/// 当前版本的更新内容，About 窗口直接展示
+const VERSIONLOG: &str = include_str!("../VERSIONLOG.md");
 
 /// 保存最近一次打开的 About 窗口（主线程持有；再次打开时替换并释放旧窗口）
 struct AboutUi {
@@ -68,13 +68,13 @@ fn label(mtm: MainThreadMarker, text: &str, size: f64, bold: bool, frame: NSRect
     l
 }
 
-/// 把 CHANGELOG.md 转成带层级样式的富文本
+/// 把 VERSIONLOG.md 转成带层级样式的富文本
 fn build_release_notes() -> Retained<NSMutableAttributedString> {
     let out = NSMutableAttributedString::initWithString(
         NSMutableAttributedString::alloc(),
         &NSString::from_str(""),
     );
-    for raw in CHANGELOG.lines() {
+    for raw in VERSIONLOG.lines() {
         let line = raw.trim_end();
         if line.is_empty() {
             continue;

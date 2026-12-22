@@ -1282,12 +1282,13 @@ mod tests {
     #[test]
     fn about_panel_embeds_release_notes() {
         let source = include_str!("about_panel.rs");
-        assert!(source.contains("CHANGELOG.md"), "About 页必须从 CHANGELOG.md 读取更新内容");
-        let changelog = include_str!("../CHANGELOG.md");
+        assert!(source.contains("VERSIONLOG.md"), "About 页必须从 VERSIONLOG.md 读取更新内容");
+        assert!(!source.contains("CHANGELOG.md"), "CHANGELOG.md 只记录提交信息，不应在 About 页展示");
+        let versionlog = include_str!("../VERSIONLOG.md");
         let version = env!("CARGO_PKG_VERSION");
         assert!(
-            changelog.contains(&format!("## {version}")),
-            "CHANGELOG.md 必须包含当前版本 {version} 的更新内容标题"
+            versionlog.contains(&format!("## {version}")),
+            "VERSIONLOG.md 必须包含当前版本 {version} 的更新内容标题"
         );
     }
 

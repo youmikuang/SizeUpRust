@@ -99,20 +99,29 @@ jobs:
 
           codesign --force --deep --sign - --identifier "com.sizeuprust-personal.app" "$APP_DIR"
 
+      # 安装窗口：应用图标在左、Applications 在右，中间用箭头连接；
+      # 布局需与 scripts/gen_dmg_background.py 中的背景图一致。
       - name: Create Personal DMG
         run: |
-          APP_DIR="SizeUpRust.app"
-          DMG_NAME="SizeUpRust-${{ github.ref_name }}.dmg"
-          mkdir -p dmg_temp_personal
-          cp -R "$APP_DIR" dmg_temp_personal/
-          ln -s /Applications dmg_temp_personal/Applications
-          hdiutil create -volname "SizeUpRust" \
-            -srcfolder dmg_temp_personal \
-            -ov -format UDZO "$DMG_NAME"
-          rm -rf dmg_temp_personal
+          cat > dmg-personal.json <<EOF
+          {
+            "title": "SizeUpRust",
+            "icon": "${{ github.workspace }}/SizeUpRust.app/Contents/Resources/AppIcon.icns",
+            "background": "${{ github.workspace }}/assets/dmg/background.png",
+            "icon-size": 96,
+            "window": { "size": { "width": 660, "height": 400 } },
+            "contents": [
+              { "x": 180, "y": 200, "type": "file", "path": "${{ github.workspace }}/SizeUpRust.app" },
+              { "x": 480, "y": 200, "type": "link", "path": "/Applications" }
+            ]
+          }
+          EOF
+          npx --yes appdmg@0.6.6 dmg-personal.json "SizeUpRust-${{ github.ref_name }}.dmg"
 
       # =====================================================================
       # 经典复刻版（Classic，--features classic）
+      # 应用名称同样为 SizeUpRust（与个性化版仅 Bundle ID 不同），
+      # 放在 classic/ 目录下，避免覆盖上面的个性化版。
       # =====================================================================
       - name: Build Classic — Apple Silicon
         run: cargo build --release --features classic --target aarch64-apple-darwin
@@ -122,7 +131,7 @@ jobs:
 
       - name: Bundle Classic app
         run: |
-          APP_DIR="SizeUpRust-Classic.app"
+          APP_DIR="classic/SizeUpRust.app"
           VERSION=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')
           mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
           lipo -create \
@@ -151,7 +160,7 @@ jobs:
               <key>CFBundleName</key>
               <string>SizeUpRust</string>
               <key>CFBundleDisplayName</key>
-              <string>SizeUpRust Classic</string>
+              <string>SizeUpRust</string>
               <key>CFBundleIdentifier</key>
               <string>com.sizeup-rust.app</string>
               <key>CFBundleVersion</key>
@@ -176,17 +185,23 @@ jobs:
 
           codesign --force --deep --sign - --identifier "com.sizeup-rust.app" "$APP_DIR"
 
+      # 文件名保留 Classic 以便与个性化版区分；安装窗口内的名称为 SizeUpRust。
       - name: Create Classic DMG
         run: |
-          APP_DIR="SizeUpRust-Classic.app"
-          DMG_NAME="SizeUpRust-Classic-${{ github.ref_name }}.dmg"
-          mkdir -p dmg_temp_classic
-          cp -R "$APP_DIR" dmg_temp_classic/
-          ln -s /Applications dmg_temp_classic/Applications
-          hdiutil create -volname "SizeUpRust Classic" \
-            -srcfolder dmg_temp_classic \
-            -ov -format UDZO "$DMG_NAME"
-          rm -rf dmg_temp_classic
+          cat > dmg-classic.json <<EOF
+          {
+            "title": "SizeUpRust",
+            "icon": "${{ github.workspace }}/classic/SizeUpRust.app/Contents/Resources/AppIcon.icns",
+            "background": "${{ github.workspace }}/assets/dmg/background.png",
+            "icon-size": 96,
+            "window": { "size": { "width": 660, "height": 400 } },
+            "contents": [
+              { "x": 180, "y": 200, "type": "file", "path": "${{ github.workspace }}/classic/SizeUpRust.app" },
+              { "x": 480, "y": 200, "type": "link", "path": "/Applications" }
+            ]
+          }
+          EOF
+          npx --yes appdmg@0.6.6 dmg-classic.json "SizeUpRust-Classic-${{ github.ref_name }}.dmg"
 
       - name: Upload DMG artifacts
         uses: actions/upload-artifact@v4
@@ -205,15 +220,19 @@ jobs:
       contents: write
 
     steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
       - name: Download DMG artifacts
         uses: actions/download-artifact@v4
         with:
           name: SizeUpRust-${{ github.ref_name }}
 
+      # Release 说明直接使用 VERSIONLOG.md（与「关于」窗口展示的内容一致）
       - name: Create Release
         uses: softprops/action-gh-release@v1
         with:
           files: SizeUpRust*.dmg
-          generate_release_notes: true
+          body_path: VERSIONLOG.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

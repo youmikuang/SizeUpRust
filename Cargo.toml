@@ -8,7 +8,7 @@ license = "MIT"
 # ---------------------------------------------------------------------------
 # 双版本构建
 # ---------------------------------------------------------------------------
-# 默认构建 = 个性化版（SizeUpRust）；启用 `classic` feature = 忠实复刻版（SizeUp Classic）。
+# 默认构建 = 个性化版；启用 `classic` feature = 忠实复刻版。两个版本的应用名称都是 SizeUpRust，仅 Bundle ID 不同。
 # Release workflow 会分别用 `--features classic` 和不加 feature 构建两个 DMG。
 [features]
 default = []
