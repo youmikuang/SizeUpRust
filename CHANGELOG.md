@@ -10,8 +10,13 @@
 VERSIONLOG.md 只保留当前版本的内容，并保留 `## <版本号>` 标题
 （测试会校验它与 Cargo.toml 中的版本一致）。
 
+## 0.1.2 — 2026-12-22
+
+- （待提交）feat: 未授权时提示并增加菜单授权入口，授权后隐藏
+
 ## 0.1.1 — 2026-12-22
 
+- 1854daa fix: 检查更新改用发布页跳转地址，避开 GitHub 接口限流；自动检查仅在发现新版本时提示
 - e667b88 feat: Release 说明与关于窗口展示 VERSIONLOG，安装窗口改用带背景图的布局，Classic 版更名为 SizeUpRust
 - f6911f7 release: 0.1.1
 - 749a2f8 docs: 添加 README

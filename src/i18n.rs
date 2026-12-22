@@ -137,6 +137,7 @@ static STRINGS: &[(&str, &str, &str)] = &[
     // ---- 菜单栏菜单 ----
     ("menu.disable_shortcuts", "Disable Shortcuts", "停用快捷键"),
     ("menu.preferences", "Preferences…", "偏好设置…"),
+    ("menu.authorize", "Grant Accessibility Permission…", "授权辅助功能权限…"),
     ("menu.quit", "Quit SizeUpRust", "退出 SizeUpRust"),
     ("action.left", "Left", "向左"),
     ("action.right", "Right", "向右"),
@@ -254,6 +255,15 @@ static STRINGS: &[(&str, &str, &str)] = &[
     ("adv.tt_center_unresized", "If a window refuses to resize, center it at its actual size", "应用拒绝调整窗口尺寸时，按实际尺寸居中"),
     ("adv.tt_keep_bounds", "Pull windows back if they end up outside the visible screen", "窗口超出屏幕可见区域时拉回"),
     ("adv.tt_drawers", "Include a window's drawer when measuring its size", "计算窗口尺寸时把抽屉面板计算在内"),
+    // ---- 辅助功能权限 ----
+    ("perm.title", "Accessibility Permission Required", "需要辅助功能权限"),
+    (
+        "perm.body",
+        "SizeUpRust needs Accessibility access to move and resize windows. Enable SizeUpRust in System Settings → Privacy & Security → Accessibility.",
+        "SizeUpRust 需要辅助功能权限才能移动和调整窗口。请在「系统设置 → 隐私与安全性 → 辅助功能」中勾选 SizeUpRust。",
+    ),
+    ("perm.open", "Open System Settings", "打开系统设置"),
+    ("perm.later", "Later", "以后"),
     // ---- 检查更新 ----
     (
         "update.title",

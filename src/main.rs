@@ -236,9 +236,10 @@ fn main() {
     // 图标本身从不重建，所以开关任何选项时菜单栏都不会闪一下。
     // show_in_menu_bar = false 时只是隐藏，快捷键依旧可用。
     // 注意：同一表达式里两次 lock() 会自锁，这里只取一次 guard。
-    let (initial_menu, tray_visible, shortcuts_enabled) = {
+    let (initial_menu, tray_visible, shortcuts_enabled, trusted) = {
         let cfg = config.lock().unwrap();
-        (build_menu(&cfg, ui_lang(&cfg)), cfg.general.show_in_menu_bar, cfg.shortcuts.enabled)
+        let trusted = wm.lock().map(|w| w.trusted).unwrap_or(true);
+        (build_menu(&cfg, ui_lang(&cfg), trusted), cfg.general.show_in_menu_bar, cfg.shortcuts.enabled, trusted)
     };
     let tray = build_tray(initial_menu, shortcuts_enabled).expect("创建菜单栏图标失败");
     let mut tray_visible = tray_visible;
@@ -291,7 +292,9 @@ fn main() {
         }
     });
 
-    let mut permission_announced = wm.lock().map(|w| w.trusted).unwrap_or(false);
+    let mut permission_announced = trusted;
+    // 本次运行中是否已因未授权而提示过用户
+    let mut permission_prompted = false;
 
     // 启动时打开偏好设置窗口（General → "Show SizeUp Preferences on Launch"）；
     // 调试参数 `--open-prefs` / 标记文件 `open-prefs` 也会触发（托盘菜单无法用脚本点击）。
@@ -397,25 +400,53 @@ fn main() {
                     let cfg_guard = config.lock().unwrap();
                     (layout_config(&cfg_guard), cfg_guard.general.show_action_overlay, ui_lang(&cfg_guard))
                 };
-                let mut wm = wm.lock().unwrap();
-                match wm.perform(action, &layout) {
-                    Ok(maybe_rect) => {
-                        let geo = maybe_rect.map(|(r, _)| format!(" -> ({}, {}, {} × {})", r.x, r.y, r.width, r.height)).unwrap_or_default();
-                        log_line(&log, &format!("动作 {action:?} 完成{geo}"));
-                        if show_overlay {
-                            if let Some((rect, screen_h)) = maybe_rect {
-                                overlay::show(action, rect, screen_h, lang);
+                // 未授权辅助功能权限：只在第一次执行动作时提示，之后不再重复弹窗
+                // （授权后会重置，权限被收回时可再次提示）
+                let mut prompt_permission = false;
+                let mut refresh_menu = false;
+                {
+                    let mut wm = wm.lock().unwrap();
+                    match wm.perform(action, &layout) {
+                        Ok(maybe_rect) => {
+                            let geo = maybe_rect.map(|(r, _)| format!(" -> ({}, {}, {} × {})", r.x, r.y, r.width, r.height)).unwrap_or_default();
+                            log_line(&log, &format!("动作 {action:?} 完成{geo}"));
+                            if show_overlay {
+                                if let Some((rect, screen_h)) = maybe_rect {
+                                    overlay::show(action, rect, screen_h, lang);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            log_line(&log, &format!("动作 {action:?} 失败: {e}"));
+                            if !wm.trusted {
+                                // 权限在运行期间被收回：菜单里重新出现授权入口
+                                if permission_announced {
+                                    permission_announced = false;
+                                    refresh_menu = true;
+                                }
+                                if !permission_prompted {
+                                    permission_prompted = true;
+                                    prompt_permission = true;
+                                }
                             }
                         }
                     }
-                    Err(e) => log_line(&log, &format!("动作 {action:?} 失败: {e}")),
+                }
+                if prompt_permission {
+                    show_permission_alert(lang);
+                }
+                if refresh_menu {
+                    refresh_tray_menu(&tray, &config, &wm);
                 }
             }
             Event::UserEvent(AppEvent::PollPermission) => {
                 let trusted = wm.lock().map(|w| w.trusted).unwrap_or(false);
                 if trusted && !permission_announced {
                     permission_announced = true;
+                    permission_prompted = false;
                     log_line(&log, "辅助功能权限已授予");
+                    // 授权后菜单里的授权入口随之隐藏
+                    refresh_tray_menu(&tray, &config, &wm);
                 }
             }
             Event::UserEvent(AppEvent::PermissionDiagnostics) => {
@@ -441,9 +472,7 @@ fn main() {
                 if let Err(e) = save_config(&cfg) {
                     log_line(&log, &format!("写入配置文件失败: {e}"));
                 }
-                let menu = build_menu(&cfg, ui_lang(&cfg));
-                tray.set_menu(Some(Box::new(menu)));
-                set_tray_dimmed(&tray, !cfg.shortcuts.enabled);
+                refresh_tray_menu(&tray, &config, &wm);
                 prefs.refresh(&cfg);
             }
             Event::UserEvent(AppEvent::OpenPreferences) => {
@@ -504,9 +533,7 @@ fn main() {
                 // 关键：把新配置同步回偏好窗口（语言/提示等变化会重建页面）
                 prefs.refresh(&new_cfg);
                 // 菜单：原地替换（不重建托盘图标，避免闪烁）
-                let menu = build_menu(&new_cfg, ui_lang(&new_cfg));
-                tray.set_menu(Some(Box::new(menu)));
-                set_tray_dimmed(&tray, !new_cfg.shortcuts.enabled);
+                refresh_tray_menu(&tray, &config, &wm);
                 let show = new_cfg.general.show_in_menu_bar;
                 if show != tray_visible {
                     tray_visible = show;
@@ -943,49 +970,84 @@ fn show_about_panel(mtm: MainThreadMarker, lang: Lang) {
 }
 
 /// 系统警告框（主线程调用）
+/// 带两个按钮的提示框；返回 `true` 表示点击了第一个按钮（`action_title`）。
+fn action_alert(
+    style: objc2_app_kit::NSAlertStyle,
+    title: &str,
+    text: &str,
+    action_title: &str,
+    cancel_title: &str,
+) -> bool {
+    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn};
+    use objc2_foundation::NSString;
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return false };
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(style);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(text));
+    alert.addButtonWithTitle(&NSString::from_str(action_title));
+    alert.addButtonWithTitle(&NSString::from_str(cancel_title));
+    alert.runModal() == NSAlertFirstButtonReturn
+}
+
+/// 未授权时执行窗口动作的提示：引导到「系统设置 → 隐私与安全性 → 辅助功能」。
+fn show_permission_alert(lang: Lang) {
+    if action_alert(
+        objc2_app_kit::NSAlertStyle::Warning,
+        tr(lang, "perm.title"),
+        &tr(lang, "perm.body"),
+        tr(lang, "perm.open"),
+        tr(lang, "perm.later"),
+    ) {
+        open_accessibility_settings();
+    }
+}
+
 /// 展示检查更新结果。发现新版本时提供「下载更新」按钮，直接打开发布页面。
 fn show_update_alert(lang: Lang, result: &UpdateResult) {
-    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertStyle};
-    use objc2_foundation::NSString;
-    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
     let current = env!("CARGO_PKG_VERSION");
-    let alert = NSAlert::new(mtm);
-    alert.setAlertStyle(NSAlertStyle::Informational);
-    let open_releases = match result {
+    match result {
         UpdateResult::Update(tag) => {
-            alert.setMessageText(&NSString::from_str(&tr(lang, "update.title").replace("{version}", tag)));
-            alert.setInformativeText(&NSString::from_str(
+            if action_alert(
+                objc2_app_kit::NSAlertStyle::Informational,
+                &tr(lang, "update.title").replace("{version}", tag),
                 &tr(lang, "update.available").replace("{current}", current),
-            ));
-            alert.addButtonWithTitle(&NSString::from_str(tr(lang, "update.download")));
-            alert.addButtonWithTitle(&NSString::from_str(tr(lang, "update.later")));
-            true
+                tr(lang, "update.download"),
+                tr(lang, "update.later"),
+            ) {
+                let _ = std::process::Command::new("open").arg(RELEASES_URL).spawn();
+            }
         }
-        UpdateResult::UpToDate => {
-            alert.setMessageText(&NSString::from_str(tr(lang, "update.latest_title")));
-            alert.setInformativeText(&NSString::from_str(&tr(lang, "update.latest").replace("{version}", current)));
-            false
-        }
+        UpdateResult::UpToDate => show_info_alert(
+            tr(lang, "update.latest_title"),
+            &tr(lang, "update.latest").replace("{version}", current),
+        ),
         UpdateResult::NoReleases => {
-            alert.setMessageText(&NSString::from_str(tr(lang, "update.none_title")));
-            alert.setInformativeText(&NSString::from_str(&tr(lang, "update.none").replace("{url}", RELEASES_URL)));
-            false
+            show_info_alert(tr(lang, "update.none_title"), &tr(lang, "update.none").replace("{url}", RELEASES_URL))
         }
         UpdateResult::Failed => {
-            alert.setMessageText(&NSString::from_str(tr(lang, "update.failed_title")));
-            alert.setInformativeText(&NSString::from_str(&tr(lang, "update.failed").replace("{url}", RELEASES_URL)));
-            false
+            show_info_alert(tr(lang, "update.failed_title"), &tr(lang, "update.failed").replace("{url}", RELEASES_URL))
         }
-    };
-    if open_releases && alert.runModal() == NSAlertFirstButtonReturn {
-        let _ = std::process::Command::new("open").arg(RELEASES_URL).spawn();
     }
+}
+
+/// 只有一个「好」按钮的提示框
+fn show_info_alert(title: &str, text: &str) {
+    use objc2_app_kit::{NSAlert, NSAlertStyle};
+    use objc2_foundation::NSString;
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Informational);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(text));
+    alert.runModal();
 }
 
 /// 构建菜单栏菜单（结构对照原版 SizeUp 菜单：分组 + 图标 + 快捷键）
 ///
 /// `shortcuts.hidden` 里的动作不显示；某个分组全部隐藏时连同分隔线一起省略。
-fn build_menu(cfg: &Config, lang: Lang) -> Menu {
+/// `trusted = false`（未授权辅助功能）时，在「偏好设置」前多一项授权入口；授权后隐藏。
+fn build_menu(cfg: &Config, lang: Lang, trusted: bool) -> Menu {
     use tray_icon::menu::{IconMenuItem, IsMenuItem, Submenu};
 
     let s = &cfg.shortcuts;
@@ -1050,13 +1112,32 @@ fn build_menu(cfg: &Config, lang: Lang) -> Menu {
     let help = Submenu::with_id_and_items("help", tr(lang, "menu.help"), true, &help_refs)
         .expect("创建 Help 子菜单失败");
     let _ = menu.append(&help);
-    let prefs_ref: &dyn IsMenuItem = &preferences;
-    let quit_ref: &dyn IsMenuItem = &quit;
-    let _ = menu.append_items(&[prefs_ref, quit_ref]);
+    let mut bottom: Vec<Box<dyn IsMenuItem>> = Vec::new();
+    if !trusted {
+        bottom.push(Box::new(MenuItem::with_id(
+            "open_accessibility_settings",
+            tr(lang, "menu.authorize"),
+            true,
+            None,
+        )));
+    }
+    bottom.push(Box::new(preferences));
+    bottom.push(Box::new(quit));
+    let bottom_refs: Vec<&dyn IsMenuItem> = bottom.iter().map(|i| &**i as &dyn IsMenuItem).collect();
+    let _ = menu.append_items(&bottom_refs);
 
     // 菜单图标按"13pt、26 像素"精确设置（muda 会把像素数当点数用，导致 2 倍图被放大显示）
     apply_retina_menu_icons(&menu);
     menu
+}
+
+/// 按当前配置与授权状态重建托盘菜单（原地替换菜单，不重建托盘图标，避免闪烁）
+fn refresh_tray_menu(tray: &TrayIcon, config: &Arc<Mutex<Config>>, wm: &Arc<Mutex<WindowManager>>) {
+    let cfg = config.lock().unwrap().clone();
+    let trusted = wm.lock().map(|w| w.trusted).unwrap_or(true);
+    let menu = build_menu(&cfg, ui_lang(&cfg), trusted);
+    tray.set_menu(Some(Box::new(menu)));
+    set_tray_dimmed(tray, !cfg.shortcuts.enabled);
 }
 
 /// 创建菜单栏图标并挂上菜单
@@ -1257,6 +1338,30 @@ mod tests {
             !source.contains("api.github.com"),
             "GitHub API 匿名调用每小时只有 60 次限额，不能用于检查更新"
         );
+    }
+
+    #[test]
+    fn authorize_entry_only_appears_when_untrusted() {
+        let source = production_source();
+        let build = source.find("fn build_menu(").expect("应存在 build_menu");
+        let end = source[build..].find("\n}\n").map(|e| build + e).expect("build_menu 应有结束花括号");
+        let body = &source[build..end];
+        assert!(body.contains("if !trusted {"), "授权入口只在未授权时加入菜单");
+        assert!(body.contains("\"open_accessibility_settings\""), "授权入口应复用打开系统设置的事件");
+        assert!(body.find("\"open_accessibility_settings\"") > body.find("let preferences ="), "授权入口应排在偏好设置之前");
+        // 配置变化时重建菜单也要带上授权状态，否则入口不会随授权结果出现或隐藏
+        assert!(source.matches("build_menu(").count() == 3, "build_menu 只应在启动与 refresh_tray_menu 中调用");
+    }
+
+    #[test]
+    fn unauthorized_action_prompts_only_once() {
+        let source = production_source();
+        // 先置位再弹窗：提示框是模态的，期间再按快捷键也不会重复弹出
+        let prompt = source.find("if !permission_prompted {").expect("未授权时应判断是否已提示过");
+        let set = source[prompt..].find("permission_prompted = true;").expect("提示前应先记录已提示");
+        assert!(set < 120, "permission_prompted 应在判断后立即置位");
+        // 声明处一处、授权事件里重置一处
+        assert_eq!(source.matches("permission_prompted = false;").count(), 2, "授权后应重置，权限被收回时才能再次提示");
     }
 
     #[test]
