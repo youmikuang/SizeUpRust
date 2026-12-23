@@ -272,11 +272,24 @@ static STRINGS: &[(&str, &str, &str)] = &[
     ),
     (
         "update.available",
-        "You have {current}. Open the releases page to download the new version.",
-        "当前版本为 {current}，前往发布页面下载安装。",
+        "You have {current}. Download and install {version} now? The app will restart automatically.",
+        "当前版本为 {current}，是否立即下载并安装 {version}？安装完成后会自动重启。",
     ),
-    ("update.download", "Download Update", "下载更新"),
+    ("update.download", "Download & Install", "下载并安装"),
     ("update.later", "Later", "稍后"),
+    ("update.ready_title", "Update Ready", "更新已就绪"),
+    (
+        "update.ready",
+        "SizeUpRust {version} has been downloaded. Quit, install it, and relaunch now?",
+        "已下载 SizeUpRust {version}，是否立即退出、安装并重新打开？",
+    ),
+    ("update.install_now", "Install and Relaunch", "安装并重启"),
+    ("update.install_failed_title", "Update Failed", "更新失败"),
+    (
+        "update.install_failed",
+        "Could not download or install the update: {error}",
+        "下载或安装更新失败：{error}",
+    ),
     ("update.latest_title", "You're Up to Date", "已是最新版本"),
     (
         "update.latest",

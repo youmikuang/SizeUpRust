@@ -12,10 +12,8 @@ pub const APP_NAME: &str = "SizeUpRust";
 pub const APP_NAME: &str = "SizeUpRust";
 
 /// macOS Bundle Identifier
-#[cfg(feature = "classic")]
+/// classic 与个性化版共用同一个 Bundle ID，macOS 辅助功能授权（TCC）才会认作同一个应用
 pub const BUNDLE_ID: &str = "com.sizeup-rust.app";
-#[cfg(not(feature = "classic"))]
-pub const BUNDLE_ID: &str = "com.sizeuprust-personal.app";
 
 /// Info.plist 的 CFBundleDisplayName
 #[cfg(feature = "classic")]
@@ -23,8 +21,5 @@ pub const BUNDLE_DISPLAY_NAME: &str = "SizeUpRust";
 #[cfg(not(feature = "classic"))]
 pub const BUNDLE_DISPLAY_NAME: &str = "SizeUpRust";
 
-/// 本地代码签名证书名称（build_app.sh 使用相同名称）
-#[cfg(feature = "classic")]
+/// 本地代码签名证书名称（build_app.sh 使用相同名称；两个版本必须一致，否则 TCC 授权会不同）
 pub const SIGN_IDENTITY: &str = "SizeUp Rust Local Signing";
-#[cfg(not(feature = "classic"))]
-pub const SIGN_IDENTITY: &str = "SizeUp Rust Personal Signing";

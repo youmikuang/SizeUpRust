@@ -76,7 +76,7 @@ jobs:
               <key>CFBundleDisplayName</key>
               <string>SizeUpRust</string>
               <key>CFBundleIdentifier</key>
-              <string>com.sizeuprust-personal.app</string>
+              <string>com.sizeup-rust.app</string>
               <key>CFBundleVersion</key>
               <string>${VERSION}</string>
               <key>CFBundleShortVersionString</key>
@@ -97,7 +97,7 @@ jobs:
           </plist>
           EOF
 
-          codesign --force --deep --sign - --identifier "com.sizeuprust-personal.app" "$APP_DIR"
+          codesign --force --deep --sign - --identifier "com.sizeup-rust.app" "$APP_DIR"
 
       # 安装窗口：应用图标在左、Applications 在右，中间用箭头连接；
       # 布局需与 scripts/gen_dmg_background.py 中的背景图一致。

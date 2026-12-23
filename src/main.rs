@@ -71,6 +71,8 @@ enum AppEvent {
     OpenURL(String),
     /// 检查 GitHub Releases 的结果
     UpdateCheckResult(Box<UpdateResult>, bool),
+    /// 更新包下载与解包结果
+    UpdateDownloaded(Result<StagedUpdate, String>),
 }
 
 /// 生成 iconutil 兼容的 `.iconset` 目录（供 `build_app.sh` 打包为 `AppIcon.icns`）
@@ -576,7 +578,39 @@ fn main() {
                 // 避免每次启动都弹出提示框
                 if manual || matches!(&*result, UpdateResult::Update(_)) {
                     let lang = ui_lang(&config.lock().unwrap());
-                    show_update_alert(lang, &result);
+                    if let Some(tag) = show_update_alert(lang, &result) {
+                        log_line(&log, &format!("开始下载更新 {tag}"));
+                        let tx_dl = tx.clone();
+                        std::thread::spawn(move || {
+                            let res = download_and_stage_update(&tag);
+                            let _ = tx_dl.send(AppEvent::UpdateDownloaded(res));
+                        });
+                    }
+                }
+            }
+            Event::UserEvent(AppEvent::UpdateDownloaded(result)) => {
+                let lang = ui_lang(&config.lock().unwrap());
+                match result {
+                    Ok(staged) => {
+                        log_line(&log, &format!("更新 {} 已下载并暂存到 {}", staged.tag, staged.staged_app));
+                        if action_alert(
+                            objc2_app_kit::NSAlertStyle::Informational,
+                            tr(lang, "update.ready_title"),
+                            &tr(lang, "update.ready").replace("{version}", &staged.tag),
+                            tr(lang, "update.install_now"),
+                            tr(lang, "update.later"),
+                        ) {
+                            spawn_install_and_exit(&staged);
+                            *control_flow = ControlFlow::Exit;
+                        }
+                    }
+                    Err(e) => {
+                        log_line(&log, &format!("更新下载失败: {e}"));
+                        show_info_alert(
+                            tr(lang, "update.install_failed_title"),
+                            &tr(lang, "update.install_failed").replace("{error}", &e),
+                        );
+                    }
                 }
             }
             Event::UserEvent(AppEvent::Quit) => {
@@ -992,32 +1026,162 @@ fn show_permission_alert(lang: Lang) {
     }
 }
 
-/// 展示检查更新结果。发现新版本时提供「下载更新」按钮，直接打开发布页面。
-fn show_update_alert(lang: Lang, result: &UpdateResult) {
+/// 展示检查更新结果。发现新版本时提供「下载并安装」按钮；
+/// 返回 `Some(tag)` 表示用户确认下载安装该版本。
+fn show_update_alert(lang: Lang, result: &UpdateResult) -> Option<String> {
     let current = env!("CARGO_PKG_VERSION");
     match result {
         UpdateResult::Update(tag) => {
             if action_alert(
                 objc2_app_kit::NSAlertStyle::Informational,
                 &tr(lang, "update.title").replace("{version}", tag),
-                &tr(lang, "update.available").replace("{current}", current),
+                &tr(lang, "update.available").replace("{current}", current).replace("{version}", tag),
                 tr(lang, "update.download"),
                 tr(lang, "update.later"),
             ) {
-                let _ = std::process::Command::new("open").arg(RELEASES_URL).spawn();
+                Some(tag.clone())
+            } else {
+                None
             }
         }
-        UpdateResult::UpToDate => show_info_alert(
-            tr(lang, "update.latest_title"),
-            &tr(lang, "update.latest").replace("{version}", current),
-        ),
+        UpdateResult::UpToDate => {
+            show_info_alert(
+                tr(lang, "update.latest_title"),
+                &tr(lang, "update.latest").replace("{version}", current),
+            );
+            None
+        }
         UpdateResult::NoReleases => {
-            show_info_alert(tr(lang, "update.none_title"), &tr(lang, "update.none").replace("{url}", RELEASES_URL))
+            show_info_alert(tr(lang, "update.none_title"), &tr(lang, "update.none").replace("{url}", RELEASES_URL));
+            None
         }
         UpdateResult::Failed => {
-            show_info_alert(tr(lang, "update.failed_title"), &tr(lang, "update.failed").replace("{url}", RELEASES_URL))
+            show_info_alert(tr(lang, "update.failed_title"), &tr(lang, "update.failed").replace("{url}", RELEASES_URL));
+            None
         }
     }
+}
+
+/// 下载并解包好的更新
+#[derive(Debug, Clone)]
+struct StagedUpdate {
+    tag: String,
+    /// 已复制到临时目录的新版 .app
+    staged_app: String,
+    /// 当前正在运行的 .app 路径（安装时替换它）
+    target_app: String,
+    work_dir: String,
+}
+
+/// 下载对应版本的 DMG，挂载后把里面的 SizeUpRust.app 复制到临时目录并卸载 DMG。
+/// classic 与个性化版使用不同的 DMG 文件名。
+fn download_and_stage_update(tag: &str) -> Result<StagedUpdate, String> {
+    let asset = if cfg!(feature = "classic") {
+        format!("SizeUpRust-Classic-{tag}.dmg")
+    } else {
+        format!("SizeUpRust-{tag}.dmg")
+    };
+    let url = format!("https://github.com/youmikuang/SizeUpRust/releases/download/{tag}/{asset}");
+    let work_dir = std::env::temp_dir().join(format!("sizeup-rust-update-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work_dir);
+    std::fs::create_dir_all(&work_dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
+    let dmg = work_dir.join(&asset);
+
+    let out = std::process::Command::new("curl")
+        .args(["-fL", "--retry", "2", "--connect-timeout", "15", "-o"])
+        .arg(&dmg)
+        .arg(&url)
+        .output()
+        .map_err(|e| format!("无法运行 curl: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("下载失败: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+
+    let mount = work_dir.join("mnt");
+    std::fs::create_dir_all(&mount).map_err(|e| format!("创建挂载点失败: {e}"))?;
+    let attach = std::process::Command::new("hdiutil")
+        .args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"])
+        .arg(&mount)
+        .arg(&dmg)
+        .output()
+        .map_err(|e| format!("无法挂载 DMG: {e}"))?;
+    if !attach.status.success() {
+        return Err(format!("挂载 DMG 失败: {}", String::from_utf8_lossy(&attach.stderr).trim()));
+    }
+
+    let source_app = mount.join("SizeUpRust.app");
+    let staged_dir = work_dir.join("staged");
+    let staged_app = staged_dir.join("SizeUpRust.app");
+    let copy_res = (|| -> Result<(), String> {
+        if !source_app.exists() {
+            return Err("DMG 中未找到 SizeUpRust.app".to_string());
+        }
+        std::fs::create_dir_all(&staged_dir).map_err(|e| format!("创建暂存目录失败: {e}"))?;
+        let status = std::process::Command::new("ditto")
+            .arg(&source_app)
+            .arg(&staged_app)
+            .status()
+            .map_err(|e| format!("无法运行 ditto: {e}"))?;
+        if !status.success() {
+            return Err("复制新版本应用失败".to_string());
+        }
+        Ok(())
+    })();
+    let _ = std::process::Command::new("hdiutil")
+        .args(["detach", "-quiet"])
+        .arg(&mount)
+        .status();
+    copy_res?;
+
+    Ok(StagedUpdate {
+        tag: tag.to_string(),
+        staged_app: staged_app.to_string_lossy().into_owned(),
+        target_app: current_app_path().to_string_lossy().into_owned(),
+        work_dir: work_dir.to_string_lossy().into_owned(),
+    })
+}
+
+/// 当前运行应用所在的 .app 路径；不是从 .app 启动时回退到 /Applications/SizeUpRust.app
+fn current_app_path() -> std::path::PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        let exe = exe.canonicalize().unwrap_or(exe);
+        if let Some(macos) = exe.parent() {
+            if macos.file_name().map(|n| n == "MacOS").unwrap_or(false) {
+                if let Some(contents) = macos.parent() {
+                    if let Some(app) = contents.parent() {
+                        if app.extension().map(|e| e == "app").unwrap_or(false) {
+                            return app.to_path_buf();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std::path::PathBuf::from("/Applications/SizeUpRust.app")
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// 启动后台脚本：等待当前进程退出 → 用新版本替换 App → 重新打开
+fn spawn_install_and_exit(staged: &StagedUpdate) {
+    let pid = std::process::id();
+    let script = format!(
+        "while kill -0 {pid} 2>/dev/null; do sleep 0.2; done; \
+         rm -rf {target} && ditto {staged} {target} && open {target}; \
+         rm -rf {work}",
+        target = shell_quote(&staged.target_app),
+        staged = shell_quote(&staged.staged_app),
+        work = shell_quote(&staged.work_dir),
+    );
+    let _ = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(script)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 /// 只有一个「好」按钮的提示框
