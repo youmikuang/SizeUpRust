@@ -57,6 +57,12 @@ SizeUpRust 需要辅助功能权限才能移动窗口。第一次启动后，打
 2. 在钥匙串中把该证书的「代码签名」信任设为「始终信任」。
 3. 重新运行构建脚本，脚本会自动使用这个证书签名。
 
+也可以直接运行脚本一次性生成证书、导入钥匙串并导出供 CI 使用的 `.p12`：
+
+```bash
+./scripts/setup_signing_cert.sh
+```
+
 正式版（GitHub Actions 构建）也使用同一个证书名 `SizeUp Rust Signing` 和同一个 Bundle ID 签名，因此更新正式版或在本机测试版与正式版之间切换时，辅助功能授权不会失效。CI 需要仓库 Secrets 中的 `MACOS_SIGNING_CERT_BASE64`（把证书从钥匙串导出为 `.p12` 后 base64）和 `MACOS_SIGNING_CERT_PASSWORD`；未配置时会回退 ad-hoc 签名。也可以按需设置 `MACOS_SIGN_IDENTITY`。
 
 如果授权状态异常，可以重置后重新授权：
