@@ -363,6 +363,34 @@ define_class!(
     }
 );
 
+// 偏好设置里的按钮 / 勾选框：窗口不是 key window（例如刚从托盘菜单打开、App 尚未激活）时，
+// 第一次点击也直接触发控件本身，而不是只用来激活窗口（默认 NSButton 需要点两下才生效）。
+define_class!(
+    #[unsafe(super(NSButton))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "SizeUpFirstMouseButton"]
+    struct FirstMouseButton;
+
+    impl FirstMouseButton {
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+    }
+);
+
+fn first_mouse_button(mtm: MainThreadMarker) -> Retained<NSButton> {
+    let b: Retained<FirstMouseButton> = unsafe { msg_send![FirstMouseButton::alloc(mtm), init] };
+    unsafe { Retained::from_raw(Retained::into_raw(b) as *mut NSButton).expect("创建按钮失败") }
+}
+
+/// 强制激活应用。Accessory 应用的 `NSApp.activate()` 在新系统上是协作式的，可能无效，
+/// 导致偏好窗口虽然显示在前台但不是 key window，控件需要点两下才生效。
+fn activate_app(mtm: MainThreadMarker) {
+    let app = NSApplication::sharedApplication(mtm);
+    let _: () = unsafe { msg_send![&*app, activateIgnoringOtherApps: true] };
+}
+
 // 偏好设置窗口：点击录制框以外的地方或窗口失去焦点时，自动取消录制并恢复原快捷键显示。
 define_class!(
     #[unsafe(super(NSWindow))]
@@ -1080,17 +1108,22 @@ fn parts_of(cfg: &Config) -> [f64; 4] {
 
 /// Partitions 页图片区域：左侧 (109, 42, 156, 97)，右侧整体右移 291pt
 const PART_PIC: (f64, f64, f64, f64) = (109.0, 42.0, 156.0, 97.0);
-const PART_PAGE_H: f64 = 230.0;
+/// Partitions 页高度，取自 `PAGE_SIZES[3]`（曾写死 230，与页面实际高度 258 不符导致红线整体偏移）
+fn part_page_h() -> f64 {
+    PAGE_SIZES[3].1
+}
 
 /// 竖向分界线（跟随左右比例）
 fn line_v(dx: f64, v: f64) -> NSRect {
+    let page_h = part_page_h();
     let x = PART_PIC.0 + dx + PART_PIC.2 * v / 100.0 - 1.0;
-    NSRect::new(NSPoint::new(x, PART_PAGE_H - PART_PIC.1 - PART_PIC.3), NSSize::new(2.0, PART_PIC.3))
+    NSRect::new(NSPoint::new(x, page_h - PART_PIC.1 - PART_PIC.3), NSSize::new(2.0, PART_PIC.3))
 }
 
 /// 横向分界线（跟随上下比例）
 fn line_h(dx: f64, v: f64) -> NSRect {
-    let y = PART_PAGE_H - PART_PIC.1 - PART_PIC.3 * v / 100.0 - 1.0;
+    let page_h = part_page_h();
+    let y = page_h - PART_PIC.1 - PART_PIC.3 * v / 100.0 - 1.0;
     NSRect::new(NSPoint::new(PART_PIC.0 + dx, y), NSSize::new(PART_PIC.2, 2.0))
 }
 
@@ -1166,7 +1199,7 @@ impl PrefsHandle {
             //    "window behavior cannot be both ..." 并抛异常闪退（曾经的崩溃根因）。
             // 2) Accessory 应用 activate() 偶发无效，窗口被压在其他应用后面。
             w.setCollectionBehavior(objc2_app_kit::NSWindowCollectionBehavior::MoveToActiveSpace);
-            NSApplication::sharedApplication(mtm).activate();
+            activate_app(mtm);
             w.orderFrontRegardless();
             w.makeKeyAndOrderFront(None);
             return;
@@ -1203,8 +1236,8 @@ impl PrefsHandle {
         // 不能与 CanJoinAllSpaces 并用：NSWindow 会断言并抛异常（闪退根因）。
         window.setCollectionBehavior(objc2_app_kit::NSWindowCollectionBehavior::MoveToActiveSpace);
         window.center();
+        activate_app(mtm);
         window.makeKeyAndOrderFront(None);
-        NSApplication::sharedApplication(mtm).activate();
         window.orderFrontRegardless();
     }
 
@@ -1550,7 +1583,7 @@ fn build_tab_bar(
         bar.addSubview(&label);
 
         // 透明点击层
-        let btn = NSButton::new(mtm);
+        let btn = first_mouse_button(mtm);
         btn.setTitle(&NSString::from_str(""));
         btn.setBordered(false);
         btn.setTransparent(true);
@@ -1615,7 +1648,9 @@ fn checkbox(
     target: &objc2::runtime::AnyObject,
     tooltip: &str,
 ) -> Retained<NSButton> {
-    let b = unsafe { NSButton::checkboxWithTitle_target_action(&NSString::from_str(title), None, None, mtm) };
+    let b = first_mouse_button(mtm);
+    b.setButtonType(NSButtonType::Switch);
+    b.setTitle(&NSString::from_str(title));
     wire(&b, action, tag, target, tooltip);
     b
 }
@@ -1627,7 +1662,9 @@ fn radio(
     target: &objc2::runtime::AnyObject,
     tooltip: &str,
 ) -> Retained<NSButton> {
-    let b = unsafe { NSButton::radioButtonWithTitle_target_action(&NSString::from_str(title), None, None, mtm) };
+    let b = first_mouse_button(mtm);
+    b.setButtonType(NSButtonType::Radio);
+    b.setTitle(&NSString::from_str(title));
     wire(&b, objc2::sel!(resizeMode:), tag, target, tooltip);
     b
 }
@@ -1642,7 +1679,7 @@ fn push_button(
     enabled: bool,
     tooltip: &str,
 ) -> Retained<NSButton> {
-    let b = NSButton::new(mtm);
+    let b = first_mouse_button(mtm);
     b.setTitle(&NSString::from_str(title));
     b.setButtonType(NSButtonType::MomentaryPushIn);
     b.setBezelStyle(NSBezelStyle::Rounded);
@@ -1763,7 +1800,7 @@ fn build_pages(mtm: MainThreadMarker, ctrl: &PrefsController, cfg: &Config, lang
     place(&page, &group_box(mtm, r(21.0, 206.0, 335.0, 57.0)), r(21.0, 206.0, 335.0, 57.0));
     check(tr(lang, "gen.auto_update"), objc2::sel!(generalToggled:), T_UPDATES, g.check_updates, "gen.tt_auto_update", &mut general);
     place(&page, &general[5], r(76.0, 214.0, 280.0, 18.0));
-    let check_now = NSButton::new(mtm);
+    let check_now = first_mouse_button(mtm);
     check_now.setTitle(&NSString::from_str(tr(lang, "gen.check_now")));
     check_now.setButtonType(NSButtonType::MomentaryPushIn);
     check_now.setBezelStyle(NSBezelStyle::Push);

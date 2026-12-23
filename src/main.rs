@@ -233,19 +233,10 @@ fn main() {
     })));
 
     // 构建菜单栏图标 + 菜单。配置变化时用 `TrayIcon::set_menu` 原地替换菜单，
-    // 图标本身从不重建，所以开关任何选项时菜单栏都不会闪一下。
-    // show_in_menu_bar = false 时只是隐藏，快捷键依旧可用。
-    // 注意：同一表达式里两次 lock() 会自锁，这里只取一次 guard。
-    let (initial_menu, tray_visible, shortcuts_enabled, trusted) = {
-        let cfg = config.lock().unwrap();
-        let trusted = wm.lock().map(|w| w.trusted).unwrap_or(true);
-        (build_menu(&cfg, ui_lang(&cfg), trusted), cfg.general.show_in_menu_bar, cfg.shortcuts.enabled, trusted)
-    };
-    let tray = build_tray(initial_menu, shortcuts_enabled).expect("创建菜单栏图标失败");
-    let mut tray_visible = tray_visible;
-    if !tray_visible {
-        let _ = tray.set_visible(false);
-    }
+    // 图标本身从不重建，所以开关其他选项时菜单栏不会闪一下。
+    // show_in_menu_bar = false 时完全不创建状态栏项：macOS 上隐藏后的 NSStatusItem
+    // 再 set_visible(true) 无法恢复显示，表现为勾掉再勾上后图标消失。
+    let mut tray = create_tray(&config, &wm);
 
     // 启动时自动检查更新（对应 General → Check for Updates Automatically）
     if config.lock().unwrap().general.check_updates {
@@ -292,6 +283,7 @@ fn main() {
         }
     });
 
+    let trusted = wm.lock().map(|w| w.trusted).unwrap_or(true);
     let mut permission_announced = trusted;
     // 本次运行中是否已因未授权而提示过用户
     let mut permission_prompted = false;
@@ -436,7 +428,7 @@ fn main() {
                     show_permission_alert(lang);
                 }
                 if refresh_menu {
-                    refresh_tray_menu(&tray, &config, &wm);
+                    refresh_tray_menu(&mut tray, &config, &wm);
                 }
             }
             Event::UserEvent(AppEvent::PollPermission) => {
@@ -446,7 +438,7 @@ fn main() {
                     permission_prompted = false;
                     log_line(&log, "辅助功能权限已授予");
                     // 授权后菜单里的授权入口随之隐藏
-                    refresh_tray_menu(&tray, &config, &wm);
+                    refresh_tray_menu(&mut tray, &config, &wm);
                 }
             }
             Event::UserEvent(AppEvent::PermissionDiagnostics) => {
@@ -472,7 +464,7 @@ fn main() {
                 if let Err(e) = save_config(&cfg) {
                     log_line(&log, &format!("写入配置文件失败: {e}"));
                 }
-                refresh_tray_menu(&tray, &config, &wm);
+                refresh_tray_menu(&mut tray, &config, &wm);
                 prefs.refresh(&cfg);
             }
             Event::UserEvent(AppEvent::OpenPreferences) => {
@@ -532,15 +524,8 @@ fn main() {
                 }
                 // 关键：把新配置同步回偏好窗口（语言/提示等变化会重建页面）
                 prefs.refresh(&new_cfg);
-                // 菜单：原地替换（不重建托盘图标，避免闪烁）
-                refresh_tray_menu(&tray, &config, &wm);
-                let show = new_cfg.general.show_in_menu_bar;
-                if show != tray_visible {
-                    tray_visible = show;
-                    if let Err(e) = tray.set_visible(show) {
-                        log_line(&log, &format!("更新菜单栏图标可见性失败: {e}"));
-                    }
-                }
+                // 菜单：原地替换（不重建托盘图标，避免闪烁）；菜单栏图标显隐变化时创建/移除
+                refresh_tray_menu(&mut tray, &config, &wm);
                 log_line(&log, "偏好设置已更新");
             }
             Event::UserEvent(AppEvent::ShowAbout) => {
@@ -570,7 +555,9 @@ fn main() {
             }
             Event::UserEvent(AppEvent::DebugTray) => {
                 log_line(&log, "DebugTray: 弹出托盘菜单");
-                tray.show_menu();
+                if let Some(t) = tray.as_ref() {
+                    t.show_menu();
+                }
             }
             Event::UserEvent(AppEvent::DebugShot) => {
                 if let Some(dir) = config::config_path().parent() {
@@ -734,23 +721,22 @@ const ACTION_ITEMS: &[ActionItem] = &[
     action_item!("space_next", "action.space_next"),
 ];
 
-/// 原版菜单图标（与参考截图逐像素核对）：全部为黑色线条圆环图形——
-/// 关于=圈内 i、在线帮助=圈内问号、退出=圈内叉。
-/// 注意：Check for Updates 和 Contact Support 在原版截图中**没有**图标（逐像素确认），
-/// 因此这里对这两个 id 返回 None，不设置任何图片。
+/// 原版菜单图标（与参考截图逐像素核对）：使用系统 SF Symbols 1:1 复刻——
+/// 关于 = info.circle、在线帮助 = lightbulb、退出 = xmark.square。
+/// Check for Updates 和 Contact Support 在原版截图中**没有**图标，因此这里返回 None。
 /// 设为模板图：浅色菜单渲染成黑色（与原版一致），深色菜单自动变白（不会"看不见"）。
 /// 26 像素按 13pt 精确绘制（muda 会把像素数当点数，直接把图放大 1.4 倍显示）。
 fn help_menu_image(id: &str) -> Option<objc2::rc::Retained<objc2_app_kit::NSImage>> {
-    use objc2::AnyThread;
     use objc2_app_kit::NSImage;
-    use objc2_foundation::{NSData, NSSize};
-    let png: &[u8] = match id {
-        "help_about" => include_bytes!("../assets/help/about.png"),
-        "help_online" => include_bytes!("../assets/help/online.png"),
-        "quit" => include_bytes!("../assets/help/quit.png"),
+    use objc2_foundation::{NSString, NSSize};
+    let symbol = match id {
+        "help_about" => "info.circle",
+        "help_online" => "lightbulb",
+        "quit" => "xmark.square",
         _ => return None,
     };
-    let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png))?;
+    let name = NSString::from_str(symbol);
+    let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(&name, None)?;
     image.setSize(NSSize::new(13.0, 13.0));
     image.setTemplate(true);
     Some(image)
@@ -793,13 +779,16 @@ fn apply_retina_menu_icons(menu: &Menu) {
         }
     }
     // 子菜单（Help）：About / Check for Updates / Online Help
-    for muda_item in menu.items() {
+    // 注意：muda 的 Submenu::ns_menu() 返回的是未挂到菜单上的独立 NSMenu，
+    // 真正显示的是父级 NSMenuItem 的 submenu，必须通过 ns_item.submenu() 获取，
+    // 否则 itemArray() 为空，子菜单图标永远不会被设置。
+    for (muda_item, ns_item) in menu.items().iter().zip(ns_items.iter()) {
         let Some(sub) = muda_item.as_submenu() else { continue };
-        let ns_sub = unsafe { &*(sub.ns_menu() as *const objc2_app_kit::NSMenu) };
-        let ns_items = ns_sub.itemArray();
-        for (muda_item, ns_item) in sub.items().iter().zip(ns_items.iter()) {
-            let Some(id) = muda_item.as_icon_menuitem().map(|i| i.id().0.clone()) else { continue };
-            set_help_icon(&ns_item, &id);
+        let Some(ns_sub) = ns_item.submenu() else { continue };
+        let ns_sub_items = ns_sub.itemArray();
+        for (muda_child, ns_child) in sub.items().iter().zip(ns_sub_items.iter()) {
+            let Some(id) = muda_child.as_icon_menuitem().map(|i| i.id().0.clone()) else { continue };
+            set_help_icon(&ns_child, &id);
         }
     }
 }
@@ -1131,13 +1120,44 @@ fn build_menu(cfg: &Config, lang: Lang, trusted: bool) -> Menu {
     menu
 }
 
-/// 按当前配置与授权状态重建托盘菜单（原地替换菜单，不重建托盘图标，避免闪烁）
-fn refresh_tray_menu(tray: &TrayIcon, config: &Arc<Mutex<Config>>, wm: &Arc<Mutex<WindowManager>>) {
+/// 按当前配置与授权状态创建菜单栏图标；show_in_menu_bar = false 时不创建并返回 None。
+fn create_tray(config: &Arc<Mutex<Config>>, wm: &Arc<Mutex<WindowManager>>) -> Option<TrayIcon> {
     let cfg = config.lock().unwrap().clone();
+    if !cfg.general.show_in_menu_bar {
+        return None;
+    }
     let trusted = wm.lock().map(|w| w.trusted).unwrap_or(true);
     let menu = build_menu(&cfg, ui_lang(&cfg), trusted);
-    tray.set_menu(Some(Box::new(menu)));
-    set_tray_dimmed(tray, !cfg.shortcuts.enabled);
+    match build_tray(menu, cfg.shortcuts.enabled) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            eprintln!("[sizeup-rust] 创建菜单栏图标失败: {e}");
+            None
+        }
+    }
+}
+
+/// 按当前配置与授权状态刷新菜单栏图标：
+/// - show_in_menu_bar = false：移除状态栏项（直接销毁 TrayIcon；不能用 set_visible(false)，
+///   否则 macOS 上再 set_visible(true) 图标无法恢复）
+/// - 从隐藏切回显示：重新创建 TrayIcon
+/// - 一直显示：原地替换菜单，不重建图标，避免闪烁
+fn refresh_tray_menu(tray: &mut Option<TrayIcon>, config: &Arc<Mutex<Config>>, wm: &Arc<Mutex<WindowManager>>) {
+    let cfg = config.lock().unwrap().clone();
+    if !cfg.general.show_in_menu_bar {
+        if let Some(t) = tray.take() {
+            let _ = t.set_visible(false);
+        }
+        return;
+    }
+    if let Some(t) = tray.as_mut() {
+        let trusted = wm.lock().map(|w| w.trusted).unwrap_or(true);
+        let menu = build_menu(&cfg, ui_lang(&cfg), trusted);
+        t.set_menu(Some(Box::new(menu)));
+        set_tray_dimmed(t, !cfg.shortcuts.enabled);
+    } else {
+        *tray = create_tray(config, wm);
+    }
 }
 
 /// 创建菜单栏图标并挂上菜单
@@ -1393,21 +1413,32 @@ mod tests {
     #[test]
     fn tray_menu_icons_cover_help_and_quit() {
         let source = production_source();
-        // 原版参考截图逐像素核对：仅 About / Online Help / Quit 有黑色圆环图标，
+        // 原版参考截图逐像素核对：仅 About / Online Help / Quit 有图标，
         // Check for Updates 与 Contact Support 无图标（不能给它们设置图片）。
-        for id in ["\"help_about\"", "\"help_online\"", "\"quit\""] {
-            assert!(source.contains(&format!("{id} => include_bytes!(\"../assets/help/")), "缺少菜单图标 {id}");
+        for (id, symbol) in [
+            ("\"help_about\"", "info.circle"),
+            ("\"help_online\"", "lightbulb"),
+            ("\"quit\"", "xmark.square"),
+        ] {
+            assert!(
+                source.contains(&format!("{id} => \"{symbol}\"")),
+                "缺少菜单图标 {id} -> {symbol}"
+            );
         }
-        assert!(!source.contains("\"help_updates\" => include_bytes!"), "Check for Updates 不应有图标");
+        assert!(!source.contains("\"help_updates\" =>"), "Check for Updates 不应有图标");
         assert!(!source.contains("\"help_contact\""), "不再提供 Contact Support 菜单项（已并入 Online Help）");
         assert!(source.contains("IconMenuItem::with_id(\n        \"quit\""), "退出菜单项必须带图标");
-        assert!(source.contains("setTemplate(true)"), "help 圆环图标与菜单栏图标应为模板图（深浅色自动适配）");
+        assert!(source.contains("setTemplate(true)"), "help 图标应为模板图（深浅色自动适配）");
         // 回归测试：动作图标是原版彩色图（灰框+蓝填充），绝不能设成模板图——模板图会
         // 丢弃颜色把蓝色渲染成黑色（此前"图标颜色不对"的根因）。
         assert!(
             source.contains("image.setSize(NSSize::new(13.0, 13.0));\n            ns_item.setImage(Some(&image));"),
             "动作图标必须是彩色图，setSize 后直接 setImage，禁止 setTemplate(true)"
         );
+        // 子菜单图标必须从父级 NSMenuItem 的 submenu() 取真实 NSMenu；
+        // muda 的 Submenu::ns_menu() 返回的是未挂到菜单上的独立 NSMenu，遍历它拿不到任何子项。
+        assert!(source.contains("ns_item.submenu()"), "Help 子菜单图标应从父级 NSMenuItem.submenu() 获取 NSMenu");
+        assert!(!source.contains("sub.ns_menu()"), "不能用 Submenu::ns_menu()（未挂载的 NSMenu，子项为空）");
     }
 
     #[test]
