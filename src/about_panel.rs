@@ -82,15 +82,15 @@ fn build_release_notes() -> Retained<NSMutableAttributedString> {
         // (文本, 字号, 粗体, 颜色, 段前, 段后, 悬挂缩进)
         let (text, size, bold, color, before, after, indent): (String, f64, bool, Retained<NSColor>, f64, f64, f64) =
             if let Some(t) = line.strip_prefix("## ") {
-                (t.to_string(), 13.0, true, NSColor::labelColor(), 10.0, 4.0, 0.0)
+                (t.to_string(), 15.0, true, NSColor::labelColor(), 12.0, 6.0, 0.0)
             } else if let Some(t) = line.strip_prefix("### ") {
-                (t.to_string(), 11.5, true, NSColor::secondaryLabelColor(), 8.0, 2.0, 0.0)
+                (t.to_string(), 13.0, true, NSColor::secondaryLabelColor(), 9.0, 4.0, 0.0)
             } else if let Some(t) = line.strip_prefix("- ") {
-                (format!("•  {t}"), 12.0, false, NSColor::labelColor(), 0.0, 3.0, 14.0)
+                (format!("•  {t}"), 14.0, false, NSColor::labelColor(), 0.0, 6.0, 18.0)
             } else if line.starts_with("# ") {
                 continue;
             } else {
-                (line.to_string(), 12.0, false, NSColor::labelColor(), 0.0, 3.0, 0.0)
+                (line.to_string(), 14.0, false, NSColor::labelColor(), 0.0, 6.0, 0.0)
             };
 
     let font = if bold {
@@ -101,7 +101,7 @@ fn build_release_notes() -> Retained<NSMutableAttributedString> {
     let style = NSMutableParagraphStyle::new();
     style.setParagraphSpacingBefore(before);
     style.setParagraphSpacing(after);
-    style.setLineSpacing(3.0);
+    style.setLineSpacing(4.0);
     style.setHeadIndent(indent);
     style.setFirstLineHeadIndent(0.0);
     style.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
@@ -167,24 +167,28 @@ pub fn show(mtm: MainThreadMarker, lang: Lang) {
         NSRect::new(NSPoint::new(0.0, h - 16.0 - 64.0 - 8.0 - 26.0), NSSize::new(w, 26.0)),
     ));
 
-    // Version 行：GitHub 图标在文字前面，可点击打开项目地址
+    // Version 行：GitHub 图标在文字前面，可点击打开项目地址。
+    // 图标资源本身四周自带留白，直接按 16pt 画出来会偏小且视觉偏左；这里放大到 20pt
+    // 并把图标和文字按垂直中心对齐，整行（图标可见部分 + 间距 + 文字）相对窗口居中。
     let version_text = format!("Version {}", env!("CARGO_PKG_VERSION"));
     let version = label(
         mtm,
         &version_text,
-        12.0,
+        13.0,
         false,
         NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(200.0, 18.0)),
     );
     version.setAlignment(NSTextAlignment::Left);
     version.setTextColor(Some(&NSColor::secondaryLabelColor()));
     version.sizeToFit();
-    let vw = version.frame().size.width;
-    let icon_side = 16.0;
-    let gap = 5.0;
+    let vw = version.frame().size.width.ceil();
+    let vh = version.frame().size.height;
+    let icon_side = 20.0;
+    let gap = 4.0;
     let row_w = icon_side + gap + vw;
     let row_x = ((w - row_w) / 2.0).round();
     let row_y = h - 16.0 - 64.0 - 8.0 - 26.0 - 6.0 - 18.0;
+    let row_center_y = row_y + 9.0;
 
     let github_data = NSData::with_bytes(include_bytes!("../assets/about/github-mark-32.png"));
     if let Some(image) = NSImage::initWithData(NSImage::alloc(), &github_data) {
@@ -199,17 +203,23 @@ pub fn show(mtm: MainThreadMarker, lang: Lang) {
             button.setTarget(Some(&button as &objc2::runtime::AnyObject));
             button.setAction(Some(objc2::sel!(openGitHub:)));
         }
-        place(&button, NSRect::new(NSPoint::new(row_x, row_y - 1.0), NSSize::new(20.0, 20.0)));
+        place(
+            &button,
+            NSRect::new(
+                NSPoint::new(row_x, (row_center_y - icon_side / 2.0).round()),
+                NSSize::new(icon_side, icon_side),
+            ),
+        );
         content.addSubview(&button);
     }
     version.setFrame(NSRect::new(
-        NSPoint::new(row_x + icon_side + gap, row_y),
-        NSSize::new(vw + 2.0, 18.0),
+        NSPoint::new(row_x + icon_side + gap, (row_center_y - vh / 2.0).round()),
+        NSSize::new(vw, vh),
     ));
     content.addSubview(&version);
 
     // 分隔线
-    let sep_y = row_y - 16.0;
+    let sep_y = row_y - 14.0;
     let sep = NSView::initWithFrame(
         NSView::alloc(mtm),
         NSRect::new(NSPoint::new(0.0, sep_y), NSSize::new(w, 1.0)),

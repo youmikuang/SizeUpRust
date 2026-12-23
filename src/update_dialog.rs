@@ -86,6 +86,11 @@ const H: f64 = 140.0;
 const RIGHT_W: f64 = 320.0;
 const BAR_Y: f64 = 74.0;
 const DETAIL_Y: f64 = 54.0;
+/// 无进度条时详情文字紧跟在状态文字下方（避免中间留出一大块空白）
+const DETAIL_Y_MESSAGE: f64 = 80.0;
+const BUTTON_Y: f64 = 12.0;
+const BUTTON_H: f64 = 26.0;
+const BUTTON_MIN_W: f64 = 72.0;
 
 fn fire(button: DialogButton) {
     DIALOG.with(|slot| {
@@ -125,6 +130,7 @@ fn apply(state: &DialogState, ui: &DialogUi) {
     match &state.content {
         DialogContent::Indeterminate { .. } => {
             ui.bar.setHidden(false);
+            ui.detail.setFrame(NSRect::new(NSPoint::new(100.0, DETAIL_Y), NSSize::new(RIGHT_W, 16.0)));
             unsafe {
                 ui.bar.stopAnimation(None);
                 ui.bar.setIndeterminate(true);
@@ -133,6 +139,7 @@ fn apply(state: &DialogState, ui: &DialogUi) {
         }
         DialogContent::Progress { fraction, .. } => {
             ui.bar.setHidden(false);
+            ui.detail.setFrame(NSRect::new(NSPoint::new(100.0, DETAIL_Y), NSSize::new(RIGHT_W, 16.0)));
             unsafe {
                 ui.bar.stopAnimation(None);
             }
@@ -145,6 +152,7 @@ fn apply(state: &DialogState, ui: &DialogUi) {
                 ui.bar.stopAnimation(None);
             }
             ui.bar.setHidden(true);
+            ui.detail.setFrame(NSRect::new(NSPoint::new(100.0, DETAIL_Y_MESSAGE), NSSize::new(RIGHT_W, 16.0)));
         }
     }
 
@@ -168,6 +176,21 @@ fn apply(state: &DialogState, ui: &DialogUi) {
             ui.secondary.setTitle(&NSString::from_str(""));
             ui.secondary.setHidden(true);
         }
+    }
+    // 按文字长度自适应按钮宽度，避免「好」这种单字按钮被拉得过宽
+    let fit_width = |b: &NSButton| -> f64 {
+        b.sizeToFit();
+        b.frame().size.width.max(BUTTON_MIN_W)
+    };
+    let mut right = W - 16.0;
+    if !ui.primary.isHidden() {
+        let w = fit_width(&ui.primary);
+        ui.primary.setFrame(NSRect::new(NSPoint::new(right - w, BUTTON_Y), NSSize::new(w, BUTTON_H)));
+        right -= w + 8.0;
+    }
+    if !ui.secondary.isHidden() {
+        let w = fit_width(&ui.secondary);
+        ui.secondary.setFrame(NSRect::new(NSPoint::new(right - w, BUTTON_Y), NSSize::new(w, BUTTON_H)));
     }
 }
 
@@ -218,9 +241,7 @@ pub(crate) fn show(mtm: MainThreadMarker, state: &DialogState, on_button: impl F
     detail.setFrame(NSRect::new(NSPoint::new(100.0, DETAIL_Y), NSSize::new(RIGHT_W, 16.0)));
 
     let primary = button(mtm, "", objc2::sel!(primaryClicked:), &controller);
-    primary.setFrame(NSRect::new(NSPoint::new(W - 16.0 - 92.0, 12.0), NSSize::new(92.0, 26.0)));
     let secondary = button(mtm, "", objc2::sel!(secondaryClicked:), &controller);
-    secondary.setFrame(NSRect::new(NSPoint::new(W - 16.0 - 92.0 - 8.0 - 84.0, 12.0), NSSize::new(84.0, 26.0)));
 
     if let Some(content) = window.contentView() {
         // 左侧圆角应用图标底座
