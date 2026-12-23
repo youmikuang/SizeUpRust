@@ -265,6 +265,10 @@ static STRINGS: &[(&str, &str, &str)] = &[
     ("perm.open", "Open System Settings", "打开系统设置"),
     ("perm.later", "Later", "以后"),
     // ---- 检查更新 ----
+    ("update.window_title", "Software Update", "软件更新"),
+    ("update.checking", "Checking for updates...", "正在检查更新…"),
+    ("update.cancel", "Cancel", "取消"),
+    ("update.ok", "OK", "好"),
     (
         "update.title",
         "SizeUpRust {version} is available",

@@ -15,7 +15,6 @@ cask "sizeup-rust" do
 
   auto_updates true
   depends_on macos: ">= :monterey"
-  conflicts_with cask: "sizeup-rust-classic"
 
   app "SizeUpRust.app"
 

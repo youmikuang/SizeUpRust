@@ -7,11 +7,11 @@
 
     git log --oneline <上一个标签>..HEAD
 
-VERSIONLOG.md 只保留当前版本的内容，并保留 `## <版本号>` 标题
-（测试会校验它与 Cargo.toml 中的版本一致）。
+VERSIONLOG.md 只保留当前版本的更新内容（不写版本标题）。
 
 ## 0.1.5 — 2026-12-23
 
+- 统一「软件更新」弹窗：检查时左右滑动进度条，下载时显示已下载 / 总大小进度条；移除 Classic 版；签名证书统一为 `SizeUp Rust Signing`；修复菜单点击后闪退及启动闪菜单
 - 8cb8ba9 feat: 自动构建输出 arm64/intel 四个 DMG，Cask 使用 latest，检查更新显示下载进度；release 0.1.5
 
 ## 0.1.4 — 2026-12-23

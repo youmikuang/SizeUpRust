@@ -12,6 +12,7 @@ mod about_panel;
 mod i18n;
 mod overlay;
 mod prefs_window;
+mod update_dialog;
 mod window_manager;
 
 use std::sync::mpsc;
@@ -25,7 +26,7 @@ use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
 use tray_icon::menu::accelerator::Accelerator;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{TrayIcon, TrayIconBuilder};
-use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2::MainThreadMarker;
 
 use config::{CenterResizeMode, Config};
 use i18n::{tr, Lang};
@@ -67,14 +68,50 @@ enum AppEvent {
     SuspendShortcuts(bool),
     /// 调试：触发主菜单项动作
     DebugMenu(String),
+    /// 延迟刷新菜单栏菜单（等 AppKit 结束菜单跟踪后再替换，否则菜单会闪一下消失）
+    RefreshTray,
     /// 用系统默认浏览器 / 邮件客户端打开链接
     OpenURL(String),
-    /// 检查 GitHub Releases 的结果
-    UpdateCheckResult(Box<UpdateResult>, bool),
-    /// 更新包下载与解包结果
-    UpdateDownloaded(Result<StagedUpdate, String>),
-    /// 更新包下载进度（0–100）
-    UpdateProgress(f64),
+    /// 检查 GitHub Releases 的结果（手动、序号）
+    UpdateCheckResult(Box<UpdateResult>, bool, u64),
+    /// 更新包下载与解包结果（序号）
+    UpdateDownloaded(Result<StagedUpdate, String>, u64),
+    /// 更新包下载进度（序号）
+    UpdateProgress(UpdateProgress, u64),
+    /// 更新弹窗里的按钮被点击
+    UpdateDialog(update_dialog::DialogButton),
+}
+
+/// 更新流程状态（主线程事件循环持有）
+#[derive(Debug, Clone)]
+enum UpdatePhase {
+    Idle,
+    /// 正在检查更新，弹窗显示「正在检查更新…」
+    Checking,
+    /// 发现新版本，弹窗询问是否下载安装
+    Available(String),
+    /// 正在下载更新包
+    Downloading {
+        tag: String,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    },
+    /// 下载并解包完成，等待用户确认安装
+    Ready(Box<StagedUpdate>),
+    /// 显示结果提示（已是最新 / 检查失败 / 下载失败等），点「好」关闭
+    Info,
+}
+
+impl UpdatePhase {
+    fn is_idle(&self) -> bool {
+        matches!(self, UpdatePhase::Idle)
+    }
+}
+
+/// 下载进度：已下载字节数与总字节数（HEAD 未知时为 None）
+#[derive(Debug, Clone, Copy)]
+struct UpdateProgress {
+    downloaded: u64,
+    total: Option<u64>,
 }
 
 /// 生成 iconutil 兼容的 `.iconset` 目录（供 `build_app.sh` 打包为 `AppIcon.icns`）
@@ -247,7 +284,7 @@ fn main() {
         let tx_update = tx.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(1500));
-            check_updates_async(tx_update, false);
+            check_updates_async(tx_update, false, 0);
         });
     }
 
@@ -292,12 +329,15 @@ fn main() {
     // 本次运行中是否已因未授权而提示过用户
     let mut permission_prompted = false;
 
+    // 调试标记只在 debug 构建生效：release 版本里残留的标记文件（例如之前调试留下的
+    // `diag-menu`）不能再触发自动弹菜单/自动动作，否则启动后会莫名闪一下菜单。
+    let debug_build = cfg!(debug_assertions);
     // 启动时打开偏好设置窗口（General → "Show SizeUp Preferences on Launch"）；
     // 调试参数 `--open-prefs` / 标记文件 `open-prefs` 也会触发（托盘菜单无法用脚本点击）。
     // 调试参数：`--ax-diag` 启动后把"目标窗口能否解析"写入日志（不移动窗口）
     // （`open --args` 传参在 LaunchServices 层可能丢失，也可用标记文件 ~/.config/sizeup-rust/diag 触发）
     let diag_requested = args.iter().any(|a| a == "--ax-diag")
-        || config::config_path().parent().map(|p| p.join("diag").exists()).unwrap_or(false);
+        || (debug_build && config::config_path().parent().map(|p| p.join("diag").exists()).unwrap_or(false));
     if diag_requested {
         std::thread::spawn(move || {
             for _ in 0..3 {
@@ -311,6 +351,7 @@ fn main() {
 
     // 调试标记文件 ~/.config/sizeup-rust/diag-action：内容为动作 id（逗号分隔，如 "left,center,right"），
     // 启动后每 3 秒依次自动执行一个（复现"按快捷键"路径，沙箱里无法模拟按键时用它自测）。内容为空则执行 Center。
+    if debug_build {
     if let Some(actions) = config::config_path()
         .parent()
         .filter(|p| p.join("diag-action").exists())
@@ -359,12 +400,13 @@ fn main() {
             let _ = proxy_lang.send_event(AppEvent::ConfigChanged(Box::new(cfg)));
         });
     }
+    }
 
     // （同理支持标记文件 ~/.config/sizeup-rust/open-prefs）
     let show_on_launch = config.lock().unwrap().general.show_preferences_on_launch;
     if show_on_launch
         || args.iter().any(|a| a == "--open-prefs")
-        || config::config_path().parent().map(|p| p.join("open-prefs").exists()).unwrap_or(false)
+        || (debug_build && config::config_path().parent().map(|p| p.join("open-prefs").exists()).unwrap_or(false))
     {
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(1500));
@@ -372,7 +414,7 @@ fn main() {
         });
     }
 
-    if config::config_path().parent().map(|p| p.join("shot").exists()).unwrap_or(false) {
+    if debug_build && config::config_path().parent().map(|p| p.join("shot").exists()).unwrap_or(false) {
 
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(8000));
@@ -386,6 +428,10 @@ fn main() {
     // 启动即安装主菜单：即使从未打开过偏好窗口，About 面板的 ⌘W / ⌘Q 也要可用
     let startup_lang = ui_lang(&config.lock().unwrap());
     prefs.install_menu(mtm, startup_lang);
+
+    // 统一更新弹窗的状态与请求序号（取消/重新检查后，旧线程的结果按序号丢弃）
+    let mut update_phase = UpdatePhase::Idle;
+    let mut update_seq: u64 = 0;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -432,7 +478,7 @@ fn main() {
                     show_permission_alert(lang);
                 }
                 if refresh_menu {
-                    refresh_tray_menu(&mut tray, &config, &wm);
+                    schedule_tray_refresh(&tx);
                 }
             }
             Event::UserEvent(AppEvent::PollPermission) => {
@@ -442,7 +488,7 @@ fn main() {
                     permission_prompted = false;
                     log_line(&log, "辅助功能权限已授予");
                     // 授权后菜单里的授权入口随之隐藏
-                    refresh_tray_menu(&mut tray, &config, &wm);
+                    schedule_tray_refresh(&tx);
                 }
             }
             Event::UserEvent(AppEvent::PermissionDiagnostics) => {
@@ -468,7 +514,9 @@ fn main() {
                 if let Err(e) = save_config(&cfg) {
                     log_line(&log, &format!("写入配置文件失败: {e}"));
                 }
-                refresh_tray_menu(&mut tray, &config, &wm);
+                // 该项由菜单点击触发，此时 AppKit 仍在跟踪菜单；直接替换会 drop 旧菜单并
+                // 调用 cancelTrackingWithoutAnimation，表现为菜单一闪就消失。延迟到跟踪结束后再刷新。
+                schedule_tray_refresh(&tx);
                 prefs.refresh(&cfg);
             }
             Event::UserEvent(AppEvent::OpenPreferences) => {
@@ -528,8 +576,8 @@ fn main() {
                 }
                 // 关键：把新配置同步回偏好窗口（语言/提示等变化会重建页面）
                 prefs.refresh(&new_cfg);
-                // 菜单：原地替换（不重建托盘图标，避免闪烁）；菜单栏图标显隐变化时创建/移除
-                refresh_tray_menu(&mut tray, &config, &wm);
+                // 菜单：原地替换（不重建托盘图标，避免闪烁）；延迟到菜单跟踪结束后执行
+                schedule_tray_refresh(&tx);
                 log_line(&log, "偏好设置已更新");
             }
             Event::UserEvent(AppEvent::ShowAbout) => {
@@ -557,6 +605,9 @@ fn main() {
                     prefs.debug_send_menu_action(&what);
                 }
             }
+            Event::UserEvent(AppEvent::RefreshTray) => {
+                refresh_tray_menu(&mut tray, &config, &wm);
+            }
             Event::UserEvent(AppEvent::DebugTray) => {
                 log_line(&log, "DebugTray: 弹出托盘菜单");
                 if let Some(t) = tray.as_ref() {
@@ -572,53 +623,161 @@ fn main() {
                 let _ = std::process::Command::new("open").arg(&url).spawn();
             }
             Event::UserEvent(AppEvent::CheckUpdates) => {
-                check_updates_async(tx.clone(), true);
+                if matches!(update_phase, UpdatePhase::Downloading { .. }) {
+                    // 下载中忽略重复的检查请求
+                } else {
+                update_seq = update_seq.wrapping_add(1);
+                let seq = update_seq;
+                update_phase = UpdatePhase::Checking;
+                let lang = ui_lang(&config.lock().unwrap());
+                let tx_btn = tx.clone();
+                update_dialog::show(
+                    mtm,
+                    &checking_dialog(lang),
+                    move |b| {
+                        let _ = tx_btn.send(AppEvent::UpdateDialog(b));
+                    },
+                );
+                check_updates_async(tx.clone(), true, seq);
+                }
             }
-            Event::UserEvent(AppEvent::UpdateCheckResult(result, manual)) => {
+            Event::UserEvent(AppEvent::UpdateCheckResult(result, manual, seq)) => {
                 log_line(&log, &format!("检查更新结果: {result:?}（手动：{manual}）"));
-                // 启动时的自动检查只在有新版本时提示，已是最新或请求失败都保持静默，
-                // 避免每次启动都弹出提示框
-                if manual || matches!(&*result, UpdateResult::Update(_)) {
-                    let lang = ui_lang(&config.lock().unwrap());
-                    if let Some(tag) = show_update_alert(lang, &result) {
-                        log_line(&log, &format!("开始下载更新 {tag}"));
-                        show_update_progress(mtm, lang, &tag);
-                        let tx_dl = tx.clone();
-                        let tx_progress = tx.clone();
-                        std::thread::spawn(move || {
-                            let res = download_and_stage_update(&tag, &tx_progress);
-                            let _ = tx_dl.send(AppEvent::UpdateDownloaded(res));
-                        });
+                if seq != update_seq || !matches!(update_phase, UpdatePhase::Checking) {
+                    // 过期结果或已被取消
+                } else {
+                let lang = ui_lang(&config.lock().unwrap());
+                if manual {
+                    let dialog = match &*result {
+                        UpdateResult::Update(tag) => {
+                            update_phase = UpdatePhase::Available(tag.clone());
+                            result_dialog(lang, &result)
+                        }
+                        other => {
+                            update_phase = UpdatePhase::Info;
+                            result_dialog(lang, other)
+                        }
+                    };
+                    let tx_btn = tx.clone();
+                    update_dialog::show(
+                        mtm,
+                        &dialog,
+                        move |b| {
+                            let _ = tx_btn.send(AppEvent::UpdateDialog(b));
+                        },
+                    );
+                } else if let UpdateResult::Update(tag) = &*result {
+                    // 启动时的自动检查只在发现新版本时弹出提示，已是最新或失败保持静默
+                    if update_phase.is_idle() {
+                        update_phase = UpdatePhase::Available(tag.clone());
+                        let tx_btn = tx.clone();
+                        update_dialog::show(
+                            mtm,
+                            &result_dialog(lang, &result),
+                            move |b| {
+                                let _ = tx_btn.send(AppEvent::UpdateDialog(b));
+                            },
+                        );
+                    }
+                }
+                }
+            }
+            Event::UserEvent(AppEvent::UpdateProgress(progress, seq)) => {
+                if seq == update_seq {
+                    if let UpdatePhase::Downloading { tag, .. } = &update_phase {
+                        let lang = ui_lang(&config.lock().unwrap());
+                        update_dialog::update(&downloading_dialog(lang, tag, progress));
                     }
                 }
             }
-            Event::UserEvent(AppEvent::UpdateProgress(pct)) => {
-                update_update_progress(pct);
-            }
-            Event::UserEvent(AppEvent::UpdateDownloaded(result)) => {
-                hide_update_progress();
+            Event::UserEvent(AppEvent::UpdateDownloaded(result, seq)) => {
+                if seq == update_seq {
                 let lang = ui_lang(&config.lock().unwrap());
                 match result {
                     Ok(staged) => {
                         log_line(&log, &format!("更新 {} 已下载并暂存到 {}", staged.tag, staged.staged_app));
-                        if action_alert(
-                            objc2_app_kit::NSAlertStyle::Informational,
-                            tr(lang, "update.ready_title"),
-                            &tr(lang, "update.ready").replace("{version}", &staged.tag),
-                            tr(lang, "update.install_now"),
-                            tr(lang, "update.later"),
-                        ) {
-                            spawn_install_and_exit(&staged);
-                            *control_flow = ControlFlow::Exit;
-                        }
+                        let tag_for_dialog = staged.tag.clone();
+                        update_phase = UpdatePhase::Ready(Box::new(staged));
+                        let tx_btn = tx.clone();
+                        update_dialog::show(
+                            mtm,
+                            &ready_dialog(lang, &tag_for_dialog),
+                            move |b| {
+                                let _ = tx_btn.send(AppEvent::UpdateDialog(b));
+                            },
+                        );
                     }
                     Err(e) => {
                         log_line(&log, &format!("更新下载失败: {e}"));
-                        show_info_alert(
-                            tr(lang, "update.install_failed_title"),
-                            &tr(lang, "update.install_failed").replace("{error}", &e),
+                        update_phase = UpdatePhase::Info;
+                        let tx_btn = tx.clone();
+                        update_dialog::show(
+                            mtm,
+                            &failed_dialog(lang, &e),
+                            move |b| {
+                                let _ = tx_btn.send(AppEvent::UpdateDialog(b));
+                            },
                         );
                     }
+                }
+                }
+            }
+            Event::UserEvent(AppEvent::UpdateDialog(button)) => {
+                let lang = ui_lang(&config.lock().unwrap());
+                match &update_phase {
+                    UpdatePhase::Checking => {
+                        update_seq = update_seq.wrapping_add(1);
+                        update_phase = UpdatePhase::Idle;
+                        update_dialog::close();
+                    }
+                    UpdatePhase::Available(tag) => match button {
+                        update_dialog::DialogButton::Primary => {
+                            let tag = tag.clone();
+                            log_line(&log, &format!("开始下载更新 {tag}"));
+                            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                            update_phase = UpdatePhase::Downloading { tag: tag.clone(), cancel: cancel.clone() };
+                            let tx_btn = tx.clone();
+                            update_dialog::show(
+                                mtm,
+                                &downloading_dialog(lang, &tag, UpdateProgress { downloaded: 0, total: None }),
+                                move |b| {
+                                    let _ = tx_btn.send(AppEvent::UpdateDialog(b));
+                                },
+                            );
+                            let tx_dl = tx.clone();
+                            let tx_progress = tx.clone();
+                            let seq = update_seq;
+                            std::thread::spawn(move || {
+                                let res = download_and_stage_update(&tag, &tx_progress, seq, &cancel);
+                                let _ = tx_dl.send(AppEvent::UpdateDownloaded(res, seq));
+                            });
+                        }
+                        update_dialog::DialogButton::Secondary => {
+                            update_phase = UpdatePhase::Idle;
+                            update_dialog::close();
+                        }
+                    },
+                    UpdatePhase::Downloading { cancel, .. } => {
+                        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                        update_seq = update_seq.wrapping_add(1);
+                        update_phase = UpdatePhase::Idle;
+                        update_dialog::close();
+                    }
+                    UpdatePhase::Ready(staged) => match button {
+                        update_dialog::DialogButton::Primary => {
+                            spawn_install_and_exit(staged);
+                            *control_flow = ControlFlow::Exit;
+                        }
+                        update_dialog::DialogButton::Secondary => {
+                            update_phase = UpdatePhase::Idle;
+                            update_dialog::close();
+                        }
+                    },
+                    UpdatePhase::Info => {
+                        update_phase = UpdatePhase::Idle;
+                        update_dialog::close();
+                    }
+                    UpdatePhase::Idle => update_dialog::close(),
                 }
             }
             Event::UserEvent(AppEvent::Quit) => {
@@ -1034,39 +1193,112 @@ fn show_permission_alert(lang: Lang) {
     }
 }
 
-/// 展示检查更新结果。发现新版本时提供「下载并安装」按钮；
-/// 返回 `Some(tag)` 表示用户确认下载安装该版本。
-fn show_update_alert(lang: Lang, result: &UpdateResult) -> Option<String> {
+/// 弹窗窗口标题
+fn dialog_title(lang: Lang) -> String {
+    tr(lang, "update.window_title").to_string()
+}
+
+/// 「正在检查更新…」：不确定进度条 + Cancel
+fn checking_dialog(lang: Lang) -> update_dialog::DialogState {
+    update_dialog::DialogState {
+        title: dialog_title(lang),
+        content: update_dialog::DialogContent::Indeterminate {
+            status: tr(lang, "update.checking").to_string(),
+            detail: String::new(),
+        },
+        primary: Some(tr(lang, "update.cancel").to_string()),
+        secondary: None,
+    }
+}
+
+/// 检查更新结果提示（发现新版本 / 已是最新 / 无发布 / 失败）
+fn result_dialog(lang: Lang, result: &UpdateResult) -> update_dialog::DialogState {
     let current = env!("CARGO_PKG_VERSION");
-    match result {
-        UpdateResult::Update(tag) => {
-            if action_alert(
-                objc2_app_kit::NSAlertStyle::Informational,
-                &tr(lang, "update.title").replace("{version}", tag),
-                &tr(lang, "update.available").replace("{current}", current).replace("{version}", tag),
-                tr(lang, "update.download"),
-                tr(lang, "update.later"),
-            ) {
-                Some(tag.clone())
-            } else {
-                None
-            }
-        }
-        UpdateResult::UpToDate => {
-            show_info_alert(
-                tr(lang, "update.latest_title"),
-                &tr(lang, "update.latest").replace("{version}", current),
-            );
-            None
-        }
-        UpdateResult::NoReleases => {
-            show_info_alert(tr(lang, "update.none_title"), &tr(lang, "update.none").replace("{url}", RELEASES_URL));
-            None
-        }
-        UpdateResult::Failed => {
-            show_info_alert(tr(lang, "update.failed_title"), &tr(lang, "update.failed").replace("{url}", RELEASES_URL));
-            None
-        }
+    let (status, detail, primary, secondary) = match result {
+        UpdateResult::Update(tag) => (
+            tr(lang, "update.title").replace("{version}", tag),
+            tr(lang, "update.available").replace("{current}", current).replace("{version}", tag),
+            tr(lang, "update.download").to_string(),
+            Some(tr(lang, "update.later").to_string()),
+        ),
+        UpdateResult::UpToDate => (
+            tr(lang, "update.latest_title").to_string(),
+            tr(lang, "update.latest").replace("{version}", current),
+            tr(lang, "update.ok").to_string(),
+            None,
+        ),
+        UpdateResult::NoReleases => (
+            tr(lang, "update.none_title").to_string(),
+            tr(lang, "update.none").replace("{url}", RELEASES_URL),
+            tr(lang, "update.ok").to_string(),
+            None,
+        ),
+        UpdateResult::Failed => (
+            tr(lang, "update.failed_title").to_string(),
+            tr(lang, "update.failed").replace("{url}", RELEASES_URL),
+            tr(lang, "update.ok").to_string(),
+            None,
+        ),
+    };
+    update_dialog::DialogState {
+        title: dialog_title(lang),
+        content: update_dialog::DialogContent::Message { status, detail },
+        primary: Some(primary),
+        secondary,
+    }
+}
+
+/// 「正在下载」：确定进度条 + 已下载 / 总大小
+fn downloading_dialog(lang: Lang, tag: &str, progress: UpdateProgress) -> update_dialog::DialogState {
+    let status = tr(lang, "update.downloading").replace("{version}", tag);
+    let fraction = progress
+        .total
+        .filter(|&t| t > 0)
+        .map(|t| progress.downloaded as f64 / t as f64);
+    let detail = match (progress.total, fraction) {
+        (Some(total), Some(f)) => format!(
+            "{} / {} ({:.0}%)",
+            format_bytes(progress.downloaded.min(total)),
+            format_bytes(total),
+            (f * 100.0).clamp(0.0, 100.0)
+        ),
+        _ => format_bytes(progress.downloaded),
+    };
+    update_dialog::DialogState {
+        title: dialog_title(lang),
+        content: update_dialog::DialogContent::Progress {
+            status,
+            detail,
+            fraction: fraction.unwrap_or(0.0),
+        },
+        primary: Some(tr(lang, "update.cancel").to_string()),
+        secondary: None,
+    }
+}
+
+/// 「更新已就绪」
+fn ready_dialog(lang: Lang, tag: &str) -> update_dialog::DialogState {
+    update_dialog::DialogState {
+        title: dialog_title(lang),
+        content: update_dialog::DialogContent::Message {
+            status: tr(lang, "update.ready_title").to_string(),
+            detail: tr(lang, "update.ready").replace("{version}", tag),
+        },
+        primary: Some(tr(lang, "update.install_now").to_string()),
+        secondary: Some(tr(lang, "update.later").to_string()),
+    }
+}
+
+/// 「更新失败」
+fn failed_dialog(lang: Lang, error: &str) -> update_dialog::DialogState {
+    update_dialog::DialogState {
+        title: dialog_title(lang),
+        content: update_dialog::DialogContent::Message {
+            status: tr(lang, "update.install_failed_title").to_string(),
+            detail: tr(lang, "update.install_failed").replace("{error}", error),
+        },
+        primary: Some(tr(lang, "update.ok").to_string()),
+        secondary: None,
     }
 }
 
@@ -1081,102 +1313,64 @@ struct StagedUpdate {
     work_dir: String,
 }
 
-/// 更新下载进度弹窗（主线程持有）
-struct UpdateProgressUi {
-    window: objc2::rc::Retained<objc2_app_kit::NSWindow>,
-    bar: objc2::rc::Retained<objc2_app_kit::NSProgressIndicator>,
-    label: objc2::rc::Retained<objc2_app_kit::NSTextField>,
-    base: String,
-}
-
-thread_local! {
-    static UPDATE_PROGRESS_UI: std::cell::RefCell<Option<UpdateProgressUi>> = const { std::cell::RefCell::new(None) };
-}
-
-/// 显示下载进度弹窗
-fn show_update_progress(mtm: objc2::MainThreadMarker, lang: Lang, tag: &str) {
-    use objc2::msg_send;
-    use objc2_app_kit::{
-        NSApplication, NSBackingStoreType, NSFont, NSProgressIndicator, NSProgressIndicatorStyle,
-        NSTextAlignment, NSTextField, NSWindow, NSWindowStyleMask,
-    };
-    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
-
-    hide_update_progress();
-
-    let w = 380.0;
-    let h = 110.0;
-    let window = unsafe {
-        NSWindow::initWithContentRect_styleMask_backing_defer(
-            NSWindow::alloc(mtm),
-            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h)),
-            NSWindowStyleMask::Titled,
-            NSBackingStoreType::Buffered,
-            false,
-        )
-    };
-    window.setTitle(&NSString::from_str(tr(lang, "update.downloading_title")));
-    unsafe { window.setReleasedWhenClosed(false) };
-
-    let base = tr(lang, "update.downloading").replace("{version}", tag);
-    let label = NSTextField::labelWithString(&NSString::from_str(&format!("{base} 0%")), mtm);
-    label.setFont(Some(&NSFont::systemFontOfSize(13.0)));
-    label.setAlignment(NSTextAlignment::Center);
-    label.setFrame(NSRect::new(NSPoint::new(16.0, h - 46.0), NSSize::new(w - 32.0, 20.0)));
-
-    let bar_frame = NSRect::new(NSPoint::new(24.0, 30.0), NSSize::new(w - 48.0, 20.0));
-    let bar: objc2::rc::Retained<NSProgressIndicator> =
-        unsafe { msg_send![NSProgressIndicator::alloc(mtm), initWithFrame: bar_frame] };
-    bar.setStyle(NSProgressIndicatorStyle::Bar);
-    bar.setIndeterminate(false);
-    bar.setMinValue(0.0);
-    bar.setMaxValue(100.0);
-    bar.setDoubleValue(0.0);
-    if let Some(content) = window.contentView() {
-        content.addSubview(&label);
-        content.addSubview(&bar);
+/// 格式化字节数，带单位（B / KB / MB / GB）
+fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
     }
-
-    window.center();
-    window.makeKeyAndOrderFront(None);
-    NSApplication::sharedApplication(mtm).activate();
-    window.orderFrontRegardless();
-
-    UPDATE_PROGRESS_UI.with(|slot| {
-        *slot.borrow_mut() = Some(UpdateProgressUi { window, bar, label, base });
-    });
 }
 
-/// 刷新下载进度条（0–100）
-fn update_update_progress(pct: f64) {
-    use objc2_foundation::NSString;
-    let v = if pct.is_finite() { pct.clamp(0.0, 100.0) } else { 0.0 };
-    UPDATE_PROGRESS_UI.with(|slot| {
-        if let Some(ui) = slot.borrow().as_ref() {
-            ui.bar.setDoubleValue(v);
-            ui.label
-                .setStringValue(&NSString::from_str(&format!("{} {:.0}%", ui.base, v)));
+/// 用 HEAD 请求获取安装包大小（跟随重定向，取最后一个 Content-Length）
+fn fetch_download_total(url: &str) -> Option<u64> {
+    let out = std::process::Command::new("curl")
+        .args(["-sIL", "--max-time", "15"])
+        .arg(url)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_content_length(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// 解析 HTTP 响应头中最后一个 Content-Length
+fn parse_content_length(headers: &str) -> Option<u64> {
+    let mut last = None;
+    for line in headers.lines() {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                last = value.trim().parse::<u64>().ok();
+            }
         }
-    });
+    }
+    last
 }
 
-/// 关闭下载进度弹窗
-fn hide_update_progress() {
-    UPDATE_PROGRESS_UI.with(|slot| {
-        let ui = slot.borrow_mut().take();
-        if let Some(ui) = ui {
-            ui.window.orderOut(None);
-            ui.window.close();
-        }
-    });
-}
-
-/// 解析 curl `--progress-bar` 输出中的百分比（如 `###  42.5%`）
-fn parse_curl_percent(line: &str) -> Option<f64> {
-    let token = line.split_whitespace().last()?;
-    let num = token.strip_suffix('%')?;
-    let v: f64 = num.trim().parse().ok()?;
-    (v.is_finite() && (0.0..=100.0).contains(&v)).then_some(v)
+/// 把 curl 的 stderr 整理成简洁的错误信息
+fn format_download_error(stderr: &str, url: &str) -> String {
+    let raw = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .last()
+        .unwrap_or("curl 失败");
+    if raw.contains("404") {
+        format!("安装包不存在（HTTP 404）：{url}")
+    } else if let Some(msg) = raw.strip_prefix("curl: ") {
+        format!("下载失败：{msg}")
+    } else {
+        format!("下载失败：{raw}")
+    }
 }
 
 /// 按当前构建的架构与版本生成更新 DMG 文件名
@@ -1184,18 +1378,18 @@ fn parse_curl_percent(line: &str) -> Option<f64> {
 /// 这样 Homebrew 的 `version :latest` cask 可以通过 releases/latest/download 直接拿到最新版）
 fn update_asset_name() -> String {
     let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "intel" };
-    if cfg!(feature = "classic") {
-        format!("SizeUpRust-Classic-{arch}.dmg")
-    } else {
-        format!("SizeUpRust-{arch}.dmg")
-    }
+    format!("SizeUpRust-{arch}.dmg")
 }
 
 /// 下载对应版本的 DMG，挂载后把里面的 SizeUpRust.app 复制到临时目录并卸载 DMG。
-/// classic 与个性化版使用不同的 DMG 文件名。下载过程中通过 `tx` 上报进度事件。
-fn download_and_stage_update(tag: &str, tx: &mpsc::Sender<AppEvent>) -> Result<StagedUpdate, String> {
-    use std::io::Read;
-
+/// 下载过程中通过 `tx` 上报进度事件。
+fn download_and_stage_update(
+    tag: &str,
+    tx: &mpsc::Sender<AppEvent>,
+    seq: u64,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<StagedUpdate, String> {
+    use std::sync::atomic::Ordering;
     let asset = update_asset_name();
     let url = format!("https://github.com/youmikuang/SizeUpRust/releases/download/{tag}/{asset}");
     let work_dir = std::env::temp_dir().join(format!("sizeup-rust-update-{}", std::process::id()));
@@ -1203,8 +1397,11 @@ fn download_and_stage_update(tag: &str, tx: &mpsc::Sender<AppEvent>) -> Result<S
     std::fs::create_dir_all(&work_dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
     let dmg = work_dir.join(&asset);
 
+    let total = fetch_download_total(&url);
+    let _ = tx.send(AppEvent::UpdateProgress(UpdateProgress { downloaded: 0, total }, seq));
+
     let mut child = std::process::Command::new("curl")
-        .args(["-fL", "--retry", "2", "--connect-timeout", "15", "--progress-bar", "-o"])
+        .args(["-fL", "--silent", "--show-error", "--retry", "2", "--connect-timeout", "15", "-o"])
         .arg(&dmg)
         .arg(&url)
         .stdout(std::process::Stdio::null())
@@ -1212,35 +1409,37 @@ fn download_and_stage_update(tag: &str, tx: &mpsc::Sender<AppEvent>) -> Result<S
         .spawn()
         .map_err(|e| format!("无法运行 curl: {e}"))?;
 
-    let mut err_buf = String::new();
-    if let Some(mut stderr) = child.stderr.take() {
-        let mut chunk = [0u8; 512];
-        let mut line = String::new();
-        loop {
-            let n = stderr.read(&mut chunk).map_err(|e| format!("读取下载进度失败: {e}"))?;
-            if n == 0 {
-                break;
-            }
-            for &b in &chunk[..n] {
-                if b == b'\r' || b == b'\n' {
-                    if let Some(p) = parse_curl_percent(&line) {
-                        let _ = tx.send(AppEvent::UpdateProgress(p));
-                    }
-                    line.clear();
-                } else if b.is_ascii_graphic() || b == b' ' {
-                    line.push(b as char);
-                }
+    let mut last = 0u64;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_dir_all(&work_dir);
+            return Err("已取消".to_string());
+        }
+        if let Ok(meta) = std::fs::metadata(&dmg) {
+            let len = meta.len();
+            if len != last {
+                last = len;
+                let _ = tx.send(AppEvent::UpdateProgress(UpdateProgress { downloaded: len, total }, seq));
             }
         }
-        if let Some(p) = parse_curl_percent(&line) {
-            let _ = tx.send(AppEvent::UpdateProgress(p));
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(150)),
+            Err(e) => return Err(format!("等待下载失败: {e}")),
         }
-        err_buf = line;
     }
-    let status = child.wait().map_err(|e| format!("等待 curl 失败: {e}"))?;
-    if !status.success() {
-        return Err(format!("下载失败: {}", err_buf.trim()));
+    let out = child.wait_with_output().map_err(|e| format!("等待下载失败: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format_download_error(&stderr, &url));
     }
+    let final_len = std::fs::metadata(&dmg).map(|m| m.len()).unwrap_or(last);
+    let _ = tx.send(AppEvent::UpdateProgress(UpdateProgress {
+        downloaded: final_len,
+        total: total.or(Some(final_len)),
+    }, seq));
 
     let mount = work_dir.join("mnt");
     std::fs::create_dir_all(&mount).map_err(|e| format!("创建挂载点失败: {e}"))?;
@@ -1327,18 +1526,6 @@ fn spawn_install_and_exit(staged: &StagedUpdate) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn();
-}
-
-/// 只有一个「好」按钮的提示框
-fn show_info_alert(title: &str, text: &str) {
-    use objc2_app_kit::{NSAlert, NSAlertStyle};
-    use objc2_foundation::NSString;
-    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
-    let alert = NSAlert::new(mtm);
-    alert.setAlertStyle(NSAlertStyle::Informational);
-    alert.setMessageText(&NSString::from_str(title));
-    alert.setInformativeText(&NSString::from_str(text));
-    alert.runModal();
 }
 
 /// 构建菜单栏菜单（结构对照原版 SizeUp 菜单：分组 + 图标 + 快捷键）
@@ -1446,6 +1633,16 @@ fn create_tray(config: &Arc<Mutex<Config>>, wm: &Arc<Mutex<WindowManager>>) -> O
     }
 }
 
+/// 延迟刷新托盘菜单：等当前 AppKit 菜单跟踪（点击菜单项后的关闭动画）结束再替换菜单，
+/// 否则 set_menu 会 drop 旧 NSMenu（触发 cancelTrackingWithoutAnimation），菜单会一闪就消失。
+fn schedule_tray_refresh(tx: &mpsc::Sender<AppEvent>) {
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let _ = tx.send(AppEvent::RefreshTray);
+    });
+}
+
 /// 按当前配置与授权状态刷新菜单栏图标：
 /// - show_in_menu_bar = false：移除状态栏项（直接销毁 TrayIcon；不能用 set_visible(false)，
 ///   否则 macOS 上再 set_visible(true) 图标无法恢复）
@@ -1539,7 +1736,7 @@ fn is_newer_version(latest: &str, current: &str) -> bool {
 ///
 /// `manual = true` 为用户主动点击「检查更新」，结果无论如何都会提示；
 /// `manual = false` 为启动时的自动检查，只在发现新版本时提示。
-fn check_updates_async(tx: mpsc::Sender<AppEvent>, manual: bool) {
+fn check_updates_async(tx: mpsc::Sender<AppEvent>, manual: bool, seq: u64) {
     std::thread::spawn(move || {
         let result = match latest_release_tag() {
             Ok(Some(tag)) if is_newer_version(&tag, env!("CARGO_PKG_VERSION")) => UpdateResult::Update(tag),
@@ -1547,7 +1744,7 @@ fn check_updates_async(tx: mpsc::Sender<AppEvent>, manual: bool) {
             Ok(None) => UpdateResult::NoReleases,
             Err(()) => UpdateResult::Failed,
         };
-        let _ = tx.send(AppEvent::UpdateCheckResult(Box::new(result), manual));
+        let _ = tx.send(AppEvent::UpdateCheckResult(Box::new(result), manual, seq));
     });
 }
 
@@ -1640,11 +1837,16 @@ mod tests {
 
     #[test]
     fn build_script_uses_stable_signing_identity() {
-        // 证书名必须与钥匙串中的「SizeUp Rust Local Signing」完全一致；
+        // 证书名必须与钥匙串中的「SizeUp Rust Signing」完全一致；
         // 改成 ad-hoc 或改名会让 TCC 授权失效，表现就是「窗口又控制不了了」。
         let script = include_str!("../build_app.sh");
-        assert!(script.contains("SIGN_IDENTITY=\"SizeUp Rust Local Signing\""));
-        assert!(!script.contains("SIGN_IDENTITY=\"SizeUpRust Local Signing\""));
+        assert!(script.contains("SIGN_IDENTITY=\"SizeUp Rust Signing\""));
+        assert!(!script.contains("SizeUp Rust Local Signing"));
+        // CI 正式版及本地测试版使用同一张自签证书和同一个 Bundle ID。
+        let workflow = include_str!("../.github/workflows/release.yml");
+        assert!(workflow.contains("SizeUp Rust Signing"));
+        assert!(workflow.contains("MACOS_SIGNING_CERT_BASE64"));
+        assert!(workflow.contains("--identifier \"com.sizeup-rust.app\""));
     }
 
     #[test]
@@ -1660,26 +1862,39 @@ mod tests {
     }
 
     #[test]
-    fn curl_progress_percent_is_parsed() {
-        assert_eq!(parse_curl_percent("###  42.5%"), Some(42.5));
-        assert_eq!(parse_curl_percent(" 100.0%"), Some(100.0));
-        assert_eq!(parse_curl_percent("nothing"), None);
-        assert_eq!(parse_curl_percent("101%"), None);
+    fn format_bytes_uses_units() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(2048), "2 KB");
+        assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
+        assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.00 GB");
     }
 
     #[test]
-    fn update_asset_name_uses_current_arch_and_variant() {
+    fn content_length_uses_last_header() {
+        let headers = "HTTP/1.1 302 Found\r\nContent-Length: 0\r\n\r\nHTTP/1.1 200 OK\r\ncontent-length: 12345\r\n\r\n";
+        assert_eq!(parse_content_length(headers), Some(12345));
+        assert_eq!(parse_content_length("nothing"), None);
+    }
+
+    #[test]
+    fn download_error_is_clean() {
+        let url = "https://example.com/x.dmg";
+        let e = format_download_error("curl: (56) The requested URL returned error: 404\n", url);
+        assert_eq!(e, format!("安装包不存在（HTTP 404）：{url}"));
+        let e = format_download_error("curl: (6) Could not resolve host\n", url);
+        assert_eq!(e, "下载失败：(6) Could not resolve host");
+    }
+
+    #[test]
+    fn update_asset_name_uses_current_arch() {
         let name = update_asset_name();
         assert!(name.ends_with(".dmg"), "应以 .dmg 结尾: {name}");
         assert!(
             name.contains("-arm64.") || name.contains("-intel."),
             "应包含架构后缀: {name}"
         );
-        if cfg!(feature = "classic") {
-            assert!(name.starts_with("SizeUpRust-Classic-"), "classic 应使用 Classic 文件名: {name}");
-        } else {
-            assert!(name.starts_with("SizeUpRust-"), "标准版文件名不对: {name}");
-        }
+        assert!(name.starts_with("SizeUpRust-"), "文件名不对: {name}");
     }
 
     #[test]
@@ -1757,8 +1972,15 @@ mod tests {
                 "缺少菜单图标 {id} -> {symbol}"
             );
         }
-        assert!(!source.contains("\"help_updates\" =>"), "Check for Updates 不应有图标");
-        assert!(!source.contains("\"help_contact\""), "不再提供 Contact Support 菜单项（已并入 Online Help）");
+        // 只检查图标映射函数本身，避免误伤事件分发里的 "help_updates" => Some(AppEvent::…) 分支
+        let icon_fn_start = source.find("fn help_menu_image").expect("应存在 help_menu_image");
+        let icon_fn_end = source[icon_fn_start..]
+            .find("\n}\n")
+            .map(|e| icon_fn_start + e)
+            .expect("help_menu_image 应有结束花括号");
+        let icon_fn = &source[icon_fn_start..icon_fn_end];
+        assert!(!icon_fn.contains("\"help_updates\""), "Check for Updates 不应有图标");
+        assert!(!icon_fn.contains("\"help_contact\""), "不再提供 Contact Support 菜单项（已并入 Online Help）");
         assert!(source.contains("IconMenuItem::with_id(\n        \"quit\""), "退出菜单项必须带图标");
         assert!(source.contains("setTemplate(true)"), "help 图标应为模板图（深浅色自动适配）");
         // 回归测试：动作图标是原版彩色图（灰框+蓝填充），绝不能设成模板图——模板图会
@@ -1812,10 +2034,13 @@ mod tests {
         assert!(source.contains("VERSIONLOG.md"), "About 页必须从 VERSIONLOG.md 读取更新内容");
         assert!(!source.contains("CHANGELOG.md"), "CHANGELOG.md 只记录提交信息，不应在 About 页展示");
         let versionlog = include_str!("../VERSIONLOG.md");
-        let version = env!("CARGO_PKG_VERSION");
         assert!(
-            versionlog.contains(&format!("## {version}")),
-            "VERSIONLOG.md 必须包含当前版本 {version} 的更新内容标题"
+            versionlog.lines().any(|l| l.trim_start().starts_with("- ")),
+            "VERSIONLOG.md 必须包含当前版本的更新内容"
+        );
+        assert!(
+            !versionlog.contains("## "),
+            "VERSIONLOG.md 只保留更新内容，不要版本标题"
         );
     }
 

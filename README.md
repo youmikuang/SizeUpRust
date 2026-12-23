@@ -22,18 +22,13 @@ SizeUpRust 是一款 macOS 菜单栏窗口管理工具，用 Rust 编写的 [Siz
 到 [Releases](https://github.com/youmikuang/SizeUpRust/releases) 页面下载 DMG，把 `SizeUpRust.app` 拖到「应用程序」文件夹。
 
 - `SizeUpRust-arm64.dmg` / `SizeUpRust-intel.dmg`：标准版（Apple Silicon / Intel）
-- `SizeUpRust-Classic-arm64.dmg` / `SizeUpRust-Classic-intel.dmg`：Classic 版（与原版 SizeUp 一致的外观）
-
-两个版本共用同一个 Bundle ID 和辅助功能授权，不能同时安装。
 
 ### Homebrew
 
-仓库内提供了两个 Cask：
+仓库内提供了 Cask：
 
 ```bash
 brew install --cask ./Casks/sizeup-rust.rb
-# 或 Classic 版
-brew install --cask ./Casks/sizeup-rust-classic.rb
 ```
 
 发布版本同时支持 Apple Silicon 和 Intel 芯片的 Mac，系统要求 macOS 12 或更高版本。
@@ -58,9 +53,11 @@ SizeUpRust 需要辅助功能权限才能移动窗口。第一次启动后，打
 
 从源码构建时，建议先创建一个本地代码签名证书，这样重新编译后不需要重新授权：
 
-1. 打开「钥匙串访问」，选择「证书助理 → 创建证书」，名称填 `SizeUp Rust Local Signing`，类型选「代码签名」。
+1. 打开「钥匙串访问」，选择「证书助理 → 创建证书」，名称填 `SizeUp Rust Signing`，类型选「代码签名」。
 2. 在钥匙串中把该证书的「代码签名」信任设为「始终信任」。
 3. 重新运行构建脚本，脚本会自动使用这个证书签名。
+
+正式版（GitHub Actions 构建）也使用同一个证书名 `SizeUp Rust Signing` 和同一个 Bundle ID 签名，因此更新正式版或在本机测试版与正式版之间切换时，辅助功能授权不会失效。CI 需要仓库 Secrets 中的 `MACOS_SIGNING_CERT_BASE64`（把证书从钥匙串导出为 `.p12` 后 base64）和 `MACOS_SIGNING_CERT_PASSWORD`；未配置时会回退 ad-hoc 签名。也可以按需设置 `MACOS_SIGN_IDENTITY`。
 
 如果授权状态异常，可以重置后重新授权：
 

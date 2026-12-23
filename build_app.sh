@@ -91,7 +91,7 @@ echo "==> [5/5] 代码签名"
 # 导致旧授权失效（表现为"明明授权了还是不能用"）。所以优先用本地自签证书：
 #   identity 固定 → 重新编译后 TCC 仍认得这个应用，授权一次长期有效。
 # 首次创建证书的步骤见脚本末尾说明；没有证书时退回 ad-hoc。
-SIGN_IDENTITY="SizeUp Rust Local Signing"
+SIGN_IDENTITY="SizeUp Rust Signing"
 if security find-identity -v -p codesigning 2>/dev/null | grep -q "\"${SIGN_IDENTITY}\""; then
     echo "    使用本地签名证书: ${SIGN_IDENTITY}"
     codesign --force --deep --sign "${SIGN_IDENTITY}" --identifier "$BUNDLE_ID" "$APP_DIR"
@@ -130,7 +130,7 @@ echo "  在「系统设置 → 隐私与安全性 → 辅助功能」中授权 S
 echo "  （也可在菜单栏图标的「设置」中点击「授权辅助功能权限…」）"
 echo ""
 echo "首次使用建议创建本地签名证书（一次性，之后重新编译无需再授权）："
-echo "  1. 钥匙串访问 → 证书助理 → 创建证书 → 名称填 'SizeUp Rust Local Signing'，类型「代码签名」"
+echo "  1. 钥匙串访问 → 证书助理 → 创建证书 → 名称填 'SizeUp Rust Signing'，类型「代码签名」"
 echo "  2. 在钥匙串里把该证书的「代码签名」信任设为「始终信任」"
 echo "  3. 重开终端后重新运行本脚本"
 echo ""
