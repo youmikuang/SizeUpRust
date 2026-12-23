@@ -12,7 +12,7 @@ VERSIONLOG.md 只保留当前版本的内容，并保留 `## <版本号>` 标题
 
 ## 0.1.5 — 2026-12-23
 
-- COMMIT_HASH feat: 自动构建输出 arm64/intel 四个 DMG，Cask 使用 latest，检查更新显示下载进度；release 0.1.5
+- 8cb8ba9 feat: 自动构建输出 arm64/intel 四个 DMG，Cask 使用 latest，检查更新显示下载进度；release 0.1.5
 
 ## 0.1.4 — 2026-12-23
 
