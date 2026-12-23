@@ -21,6 +21,21 @@ SizeUpRust 是一款 macOS 菜单栏窗口管理工具，用 Rust 编写的 [Siz
 
 到 [Releases](https://github.com/youmikuang/SizeUpRust/releases) 页面下载 DMG，把 `SizeUpRust.app` 拖到「应用程序」文件夹。
 
+- `SizeUpRust-arm64.dmg` / `SizeUpRust-intel.dmg`：标准版（Apple Silicon / Intel）
+- `SizeUpRust-Classic-arm64.dmg` / `SizeUpRust-Classic-intel.dmg`：Classic 版（与原版 SizeUp 一致的外观）
+
+两个版本共用同一个 Bundle ID 和辅助功能授权，不能同时安装。
+
+### Homebrew
+
+仓库内提供了两个 Cask：
+
+```bash
+brew install --cask ./Casks/sizeup-rust.rb
+# 或 Classic 版
+brew install --cask ./Casks/sizeup-rust-classic.rb
+```
+
 发布版本同时支持 Apple Silicon 和 Intel 芯片的 Mac，系统要求 macOS 12 或更高版本。
 
 ### 从源码构建

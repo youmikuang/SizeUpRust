@@ -1,6 +1,6 @@
 [package]
 name = "sizeup-rust"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 description = "A lightweight SizeUp clone for macOS (Apple Silicon) written in Rust"
 license = "MIT"
@@ -24,7 +24,7 @@ core-foundation = "0.10"
 core-graphics = "0.25"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSGeometry", "NSThread", "NSArray", "NSString", "NSError", "std", "NSObject", "NSDictionary", "NSLocale", "NSData", "NSAttributedString", "NSSet"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSScreen", "NSGraphics", "NSResponder", "NSWindow", "NSView", "NSApplication", "NSRunningApplication", "NSWorkspace", "NSColor", "NSPanel", "objc2-core-graphics", "objc2-quartz-core", "alloc", "bitflags", "NSButton", "NSButtonCell", "NSBox", "NSControl", "NSImage", "NSImageView", "NSToolbar", "NSToolbarItem", "NSAlert", "NSFont", "NSTextField", "NSCell", "libc", "NSPopUpButton", "NSMenu", "NSMenuItem", "NSSlider", "NSEvent", "NSText", "NSBitmapImageRep", "NSImageRep", "NSParagraphStyle", "NSStatusItem", "NSAnimationContext", "NSTextAttachment", "NSScrollView", "NSTextView", "NSTextContainer", "NSLayoutManager", "NSTextStorage", "NSScroller"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSScreen", "NSGraphics", "NSResponder", "NSWindow", "NSView", "NSApplication", "NSRunningApplication", "NSWorkspace", "NSColor", "NSPanel", "objc2-core-graphics", "objc2-quartz-core", "alloc", "bitflags", "NSButton", "NSButtonCell", "NSBox", "NSControl", "NSImage", "NSImageView", "NSToolbar", "NSToolbarItem", "NSAlert", "NSFont", "NSTextField", "NSCell", "libc", "NSPopUpButton", "NSMenu", "NSMenuItem", "NSSlider", "NSEvent", "NSText", "NSBitmapImageRep", "NSImageRep", "NSParagraphStyle", "NSStatusItem", "NSAnimationContext", "NSTextAttachment", "NSScrollView", "NSTextView", "NSTextContainer", "NSLayoutManager", "NSTextStorage", "NSScroller", "NSProgressIndicator"] }
 objc2-service-management = { version = "0.3", default-features = false, features = ["SMAppService", "objc2", "objc2-foundation", "std"] }
 # CALayer：用于「Visual Action Overlay」在窗口目标位置画半透明高亮框
 # （NSColor / CGFloat 等由 objc2-app-kit / objc2-foundation 侧的 feature 传递）

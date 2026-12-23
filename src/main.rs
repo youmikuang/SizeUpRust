@@ -73,6 +73,8 @@ enum AppEvent {
     UpdateCheckResult(Box<UpdateResult>, bool),
     /// 更新包下载与解包结果
     UpdateDownloaded(Result<StagedUpdate, String>),
+    /// 更新包下载进度（0–100）
+    UpdateProgress(f64),
 }
 
 /// 生成 iconutil 兼容的 `.iconset` 目录（供 `build_app.sh` 打包为 `AppIcon.icns`）
@@ -580,15 +582,21 @@ fn main() {
                     let lang = ui_lang(&config.lock().unwrap());
                     if let Some(tag) = show_update_alert(lang, &result) {
                         log_line(&log, &format!("开始下载更新 {tag}"));
+                        show_update_progress(mtm, lang, &tag);
                         let tx_dl = tx.clone();
+                        let tx_progress = tx.clone();
                         std::thread::spawn(move || {
-                            let res = download_and_stage_update(&tag);
+                            let res = download_and_stage_update(&tag, &tx_progress);
                             let _ = tx_dl.send(AppEvent::UpdateDownloaded(res));
                         });
                     }
                 }
             }
+            Event::UserEvent(AppEvent::UpdateProgress(pct)) => {
+                update_update_progress(pct);
+            }
             Event::UserEvent(AppEvent::UpdateDownloaded(result)) => {
+                hide_update_progress();
                 let lang = ui_lang(&config.lock().unwrap());
                 match result {
                     Ok(staged) => {
@@ -1073,28 +1081,165 @@ struct StagedUpdate {
     work_dir: String,
 }
 
-/// 下载对应版本的 DMG，挂载后把里面的 SizeUpRust.app 复制到临时目录并卸载 DMG。
-/// classic 与个性化版使用不同的 DMG 文件名。
-fn download_and_stage_update(tag: &str) -> Result<StagedUpdate, String> {
-    let asset = if cfg!(feature = "classic") {
-        format!("SizeUpRust-Classic-{tag}.dmg")
-    } else {
-        format!("SizeUpRust-{tag}.dmg")
+/// 更新下载进度弹窗（主线程持有）
+struct UpdateProgressUi {
+    window: objc2::rc::Retained<objc2_app_kit::NSWindow>,
+    bar: objc2::rc::Retained<objc2_app_kit::NSProgressIndicator>,
+    label: objc2::rc::Retained<objc2_app_kit::NSTextField>,
+    base: String,
+}
+
+thread_local! {
+    static UPDATE_PROGRESS_UI: std::cell::RefCell<Option<UpdateProgressUi>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 显示下载进度弹窗
+fn show_update_progress(mtm: objc2::MainThreadMarker, lang: Lang, tag: &str) {
+    use objc2::msg_send;
+    use objc2_app_kit::{
+        NSApplication, NSBackingStoreType, NSFont, NSProgressIndicator, NSProgressIndicatorStyle,
+        NSTextAlignment, NSTextField, NSWindow, NSWindowStyleMask,
     };
+    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+
+    hide_update_progress();
+
+    let w = 380.0;
+    let h = 110.0;
+    let window = unsafe {
+        NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h)),
+            NSWindowStyleMask::Titled,
+            NSBackingStoreType::Buffered,
+            false,
+        )
+    };
+    window.setTitle(&NSString::from_str(tr(lang, "update.downloading_title")));
+    unsafe { window.setReleasedWhenClosed(false) };
+
+    let base = tr(lang, "update.downloading").replace("{version}", tag);
+    let label = NSTextField::labelWithString(&NSString::from_str(&format!("{base} 0%")), mtm);
+    label.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+    label.setAlignment(NSTextAlignment::Center);
+    label.setFrame(NSRect::new(NSPoint::new(16.0, h - 46.0), NSSize::new(w - 32.0, 20.0)));
+
+    let bar_frame = NSRect::new(NSPoint::new(24.0, 30.0), NSSize::new(w - 48.0, 20.0));
+    let bar: objc2::rc::Retained<NSProgressIndicator> =
+        unsafe { msg_send![NSProgressIndicator::alloc(mtm), initWithFrame: bar_frame] };
+    bar.setStyle(NSProgressIndicatorStyle::Bar);
+    bar.setIndeterminate(false);
+    bar.setMinValue(0.0);
+    bar.setMaxValue(100.0);
+    bar.setDoubleValue(0.0);
+    if let Some(content) = window.contentView() {
+        content.addSubview(&label);
+        content.addSubview(&bar);
+    }
+
+    window.center();
+    window.makeKeyAndOrderFront(None);
+    NSApplication::sharedApplication(mtm).activate();
+    window.orderFrontRegardless();
+
+    UPDATE_PROGRESS_UI.with(|slot| {
+        *slot.borrow_mut() = Some(UpdateProgressUi { window, bar, label, base });
+    });
+}
+
+/// 刷新下载进度条（0–100）
+fn update_update_progress(pct: f64) {
+    use objc2_foundation::NSString;
+    let v = if pct.is_finite() { pct.clamp(0.0, 100.0) } else { 0.0 };
+    UPDATE_PROGRESS_UI.with(|slot| {
+        if let Some(ui) = slot.borrow().as_ref() {
+            ui.bar.setDoubleValue(v);
+            ui.label
+                .setStringValue(&NSString::from_str(&format!("{} {:.0}%", ui.base, v)));
+        }
+    });
+}
+
+/// 关闭下载进度弹窗
+fn hide_update_progress() {
+    UPDATE_PROGRESS_UI.with(|slot| {
+        let ui = slot.borrow_mut().take();
+        if let Some(ui) = ui {
+            ui.window.orderOut(None);
+            ui.window.close();
+        }
+    });
+}
+
+/// 解析 curl `--progress-bar` 输出中的百分比（如 `###  42.5%`）
+fn parse_curl_percent(line: &str) -> Option<f64> {
+    let token = line.split_whitespace().last()?;
+    let num = token.strip_suffix('%')?;
+    let v: f64 = num.trim().parse().ok()?;
+    (v.is_finite() && (0.0..=100.0).contains(&v)).then_some(v)
+}
+
+/// 按当前构建的架构与版本生成更新 DMG 文件名
+/// （自动构建分别产出 arm64 / intel 两个架构的 DMG；文件名固定不含版本号，
+/// 这样 Homebrew 的 `version :latest` cask 可以通过 releases/latest/download 直接拿到最新版）
+fn update_asset_name() -> String {
+    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "intel" };
+    if cfg!(feature = "classic") {
+        format!("SizeUpRust-Classic-{arch}.dmg")
+    } else {
+        format!("SizeUpRust-{arch}.dmg")
+    }
+}
+
+/// 下载对应版本的 DMG，挂载后把里面的 SizeUpRust.app 复制到临时目录并卸载 DMG。
+/// classic 与个性化版使用不同的 DMG 文件名。下载过程中通过 `tx` 上报进度事件。
+fn download_and_stage_update(tag: &str, tx: &mpsc::Sender<AppEvent>) -> Result<StagedUpdate, String> {
+    use std::io::Read;
+
+    let asset = update_asset_name();
     let url = format!("https://github.com/youmikuang/SizeUpRust/releases/download/{tag}/{asset}");
     let work_dir = std::env::temp_dir().join(format!("sizeup-rust-update-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work_dir);
     std::fs::create_dir_all(&work_dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
     let dmg = work_dir.join(&asset);
 
-    let out = std::process::Command::new("curl")
-        .args(["-fL", "--retry", "2", "--connect-timeout", "15", "-o"])
+    let mut child = std::process::Command::new("curl")
+        .args(["-fL", "--retry", "2", "--connect-timeout", "15", "--progress-bar", "-o"])
         .arg(&dmg)
         .arg(&url)
-        .output()
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .map_err(|e| format!("无法运行 curl: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("下载失败: {}", String::from_utf8_lossy(&out.stderr).trim()));
+
+    let mut err_buf = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        let mut chunk = [0u8; 512];
+        let mut line = String::new();
+        loop {
+            let n = stderr.read(&mut chunk).map_err(|e| format!("读取下载进度失败: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            for &b in &chunk[..n] {
+                if b == b'\r' || b == b'\n' {
+                    if let Some(p) = parse_curl_percent(&line) {
+                        let _ = tx.send(AppEvent::UpdateProgress(p));
+                    }
+                    line.clear();
+                } else if b.is_ascii_graphic() || b == b' ' {
+                    line.push(b as char);
+                }
+            }
+        }
+        if let Some(p) = parse_curl_percent(&line) {
+            let _ = tx.send(AppEvent::UpdateProgress(p));
+        }
+        err_buf = line;
+    }
+    let status = child.wait().map_err(|e| format!("等待 curl 失败: {e}"))?;
+    if !status.success() {
+        return Err(format!("下载失败: {}", err_buf.trim()));
     }
 
     let mount = work_dir.join("mnt");
@@ -1512,6 +1657,29 @@ mod tests {
         assert!(text.contains("show_action_overlay = false"));
         assert!(text.contains("enabled = false"));
         assert_eq!(text.matches("language =").count(), 1);
+    }
+
+    #[test]
+    fn curl_progress_percent_is_parsed() {
+        assert_eq!(parse_curl_percent("###  42.5%"), Some(42.5));
+        assert_eq!(parse_curl_percent(" 100.0%"), Some(100.0));
+        assert_eq!(parse_curl_percent("nothing"), None);
+        assert_eq!(parse_curl_percent("101%"), None);
+    }
+
+    #[test]
+    fn update_asset_name_uses_current_arch_and_variant() {
+        let name = update_asset_name();
+        assert!(name.ends_with(".dmg"), "应以 .dmg 结尾: {name}");
+        assert!(
+            name.contains("-arm64.") || name.contains("-intel."),
+            "应包含架构后缀: {name}"
+        );
+        if cfg!(feature = "classic") {
+            assert!(name.starts_with("SizeUpRust-Classic-"), "classic 应使用 Classic 文件名: {name}");
+        } else {
+            assert!(name.starts_with("SizeUpRust-"), "标准版文件名不对: {name}");
+        }
     }
 
     #[test]

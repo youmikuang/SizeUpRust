@@ -277,6 +277,12 @@ static STRINGS: &[(&str, &str, &str)] = &[
     ),
     ("update.download", "Download & Install", "下载并安装"),
     ("update.later", "Later", "稍后"),
+    ("update.downloading_title", "Downloading Update", "正在下载更新"),
+    (
+        "update.downloading",
+        "Downloading SizeUpRust {version}…",
+        "正在下载 SizeUpRust {version}…",
+    ),
     ("update.ready_title", "Update Ready", "更新已就绪"),
     (
         "update.ready",

@@ -11,8 +11,32 @@ env:
 
 jobs:
   build:
-    name: Build macOS Apps
+    name: Build ${{ matrix.dmg_prefix }} (${{ matrix.arch }})
     runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: personal
+            features: ""
+            dmg_prefix: SizeUpRust
+            arch: arm64
+            target: aarch64-apple-darwin
+          - variant: personal
+            features: ""
+            dmg_prefix: SizeUpRust
+            arch: intel
+            target: x86_64-apple-darwin
+          - variant: classic
+            features: "--features classic"
+            dmg_prefix: SizeUpRust-Classic
+            arch: arm64
+            target: aarch64-apple-darwin
+          - variant: classic
+            features: "--features classic"
+            dmg_prefix: SizeUpRust-Classic
+            arch: intel
+            target: x86_64-apple-darwin
 
     steps:
       - name: Checkout code
@@ -21,7 +45,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: ${{ matrix.target }}
 
       - name: Cache cargo registry
         uses: actions/cache@v4
@@ -30,34 +54,27 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
+            ${{ runner.os }}-cargo-${{ matrix.target }}-
             ${{ runner.os }}-cargo-
 
-      # =====================================================================
-      # 个性化版（Personal / 默认 feature）
-      # =====================================================================
-      - name: Build Personal — Apple Silicon
-        run: cargo build --release --target aarch64-apple-darwin
+      - name: Build ${{ matrix.variant }} (${{ matrix.arch }})
+        run: cargo build --release ${{ matrix.features }} --target ${{ matrix.target }}
 
-      - name: Build Personal — Intel
-        run: cargo build --release --target x86_64-apple-darwin
-
-      - name: Bundle Personal app
+      - name: Bundle app
         run: |
-          APP_DIR="SizeUpRust.app"
+          APP_DIR="dist/${{ matrix.dmg_prefix }}-${{ matrix.arch }}/SizeUpRust.app"
+          BIN="target/${{ matrix.target }}/release/sizeup-rust"
           VERSION=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')
           mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
-          lipo -create \
-            "target/aarch64-apple-darwin/release/sizeup-rust" \
-            "target/x86_64-apple-darwin/release/sizeup-rust" \
-            -output "$APP_DIR/Contents/MacOS/SizeUpRust"
+          cp "$BIN" "$APP_DIR/Contents/MacOS/SizeUpRust"
           chmod +x "$APP_DIR/Contents/MacOS/SizeUpRust"
 
           # Icon
-          ICONSET_DIR="AppIcon-personal.iconset"
+          ICONSET_DIR="AppIcon-${{ matrix.dmg_prefix }}-${{ matrix.arch }}.iconset"
           mkdir -p "$ICONSET_DIR"
-          "target/aarch64-apple-darwin/release/sizeup-rust" --dump-icon "$ICONSET_DIR"
+          "$BIN" --dump-icon "$ICONSET_DIR"
           iconutil -c icns "$ICONSET_DIR" -o "$APP_DIR/Contents/Resources/AppIcon.icns"
           rm -rf "$ICONSET_DIR"
 
@@ -101,113 +118,29 @@ jobs:
 
       # 安装窗口：应用图标在左、Applications 在右，中间用箭头连接；
       # 布局需与 scripts/gen_dmg_background.py 中的背景图一致。
-      - name: Create Personal DMG
+      - name: Create DMG
         run: |
-          cat > dmg-personal.json <<EOF
+          APP_PATH="${{ github.workspace }}/dist/${{ matrix.dmg_prefix }}-${{ matrix.arch }}/SizeUpRust.app"
+          cat > "dmg-${{ matrix.dmg_prefix }}-${{ matrix.arch }}.json" <<EOF
           {
             "title": "SizeUpRust",
-            "icon": "${{ github.workspace }}/SizeUpRust.app/Contents/Resources/AppIcon.icns",
+            "icon": "$APP_PATH/Contents/Resources/AppIcon.icns",
             "background": "${{ github.workspace }}/assets/dmg/background.png",
             "icon-size": 96,
             "window": { "size": { "width": 660, "height": 400 } },
             "contents": [
-              { "x": 180, "y": 200, "type": "file", "path": "${{ github.workspace }}/SizeUpRust.app" },
+              { "x": 180, "y": 200, "type": "file", "path": "$APP_PATH" },
               { "x": 480, "y": 200, "type": "link", "path": "/Applications" }
             ]
           }
           EOF
-          npx --yes appdmg@0.6.6 dmg-personal.json "SizeUpRust-${{ github.ref_name }}.dmg"
+          npx --yes appdmg@0.6.6 "dmg-${{ matrix.dmg_prefix }}-${{ matrix.arch }}.json" "${{ matrix.dmg_prefix }}-${{ matrix.arch }}.dmg"
 
-      # =====================================================================
-      # 经典复刻版（Classic，--features classic）
-      # 应用名称同样为 SizeUpRust（与个性化版仅 Bundle ID 不同），
-      # 放在 classic/ 目录下，避免覆盖上面的个性化版。
-      # =====================================================================
-      - name: Build Classic — Apple Silicon
-        run: cargo build --release --features classic --target aarch64-apple-darwin
-
-      - name: Build Classic — Intel
-        run: cargo build --release --features classic --target x86_64-apple-darwin
-
-      - name: Bundle Classic app
-        run: |
-          APP_DIR="classic/SizeUpRust.app"
-          VERSION=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')
-          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
-          lipo -create \
-            "target/aarch64-apple-darwin/release/sizeup-rust" \
-            "target/x86_64-apple-darwin/release/sizeup-rust" \
-            -output "$APP_DIR/Contents/MacOS/SizeUpRust"
-          chmod +x "$APP_DIR/Contents/MacOS/SizeUpRust"
-
-          # Icon
-          ICONSET_DIR="AppIcon-classic.iconset"
-          mkdir -p "$ICONSET_DIR"
-          "target/aarch64-apple-darwin/release/sizeup-rust" --dump-icon "$ICONSET_DIR"
-          iconutil -c icns "$ICONSET_DIR" -o "$APP_DIR/Contents/Resources/AppIcon.icns"
-          rm -rf "$ICONSET_DIR"
-
-          # Resources
-          cp "assets/about/Credits.rtf" "$APP_DIR/Contents/Resources/"
-          cp "assets/app/icon_8192x8192.png" "$APP_DIR/Contents/Resources/AppIcon-8k.png"
-
-          # Info.plist
-          cat > "$APP_DIR/Contents/Info.plist" <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-              <key>CFBundleName</key>
-              <string>SizeUpRust</string>
-              <key>CFBundleDisplayName</key>
-              <string>SizeUpRust</string>
-              <key>CFBundleIdentifier</key>
-              <string>com.sizeup-rust.app</string>
-              <key>CFBundleVersion</key>
-              <string>${VERSION}</string>
-              <key>CFBundleShortVersionString</key>
-              <string>${VERSION}</string>
-              <key>CFBundlePackageType</key>
-              <string>APPL</string>
-              <key>CFBundleExecutable</key>
-              <string>SizeUpRust</string>
-              <key>CFBundleIconFile</key>
-              <string>AppIcon</string>
-              <key>LSMinimumSystemVersion</key>
-              <string>12.0</string>
-              <key>LSUIElement</key>
-              <true/>
-              <key>NSHighResolutionCapable</key>
-              <true/>
-          </dict>
-          </plist>
-          EOF
-
-          codesign --force --deep --sign - --identifier "com.sizeup-rust.app" "$APP_DIR"
-
-      # 文件名保留 Classic 以便与个性化版区分；安装窗口内的名称为 SizeUpRust。
-      - name: Create Classic DMG
-        run: |
-          cat > dmg-classic.json <<EOF
-          {
-            "title": "SizeUpRust",
-            "icon": "${{ github.workspace }}/classic/SizeUpRust.app/Contents/Resources/AppIcon.icns",
-            "background": "${{ github.workspace }}/assets/dmg/background.png",
-            "icon-size": 96,
-            "window": { "size": { "width": 660, "height": 400 } },
-            "contents": [
-              { "x": 180, "y": 200, "type": "file", "path": "${{ github.workspace }}/classic/SizeUpRust.app" },
-              { "x": 480, "y": 200, "type": "link", "path": "/Applications" }
-            ]
-          }
-          EOF
-          npx --yes appdmg@0.6.6 dmg-classic.json "SizeUpRust-Classic-${{ github.ref_name }}.dmg"
-
-      - name: Upload DMG artifacts
+      - name: Upload DMG artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SizeUpRust-${{ github.ref_name }}
-          path: SizeUpRust*.dmg
+          name: dmg-${{ matrix.dmg_prefix }}-${{ matrix.arch }}-${{ github.ref_name }}
+          path: ${{ matrix.dmg_prefix }}-${{ matrix.arch }}.dmg
           retention-days: 30
 
   release:
@@ -226,7 +159,8 @@ jobs:
       - name: Download DMG artifacts
         uses: actions/download-artifact@v4
         with:
-          name: SizeUpRust-${{ github.ref_name }}
+          pattern: dmg-*
+          merge-multiple: true
 
       # Release 说明直接使用 VERSIONLOG.md（与「关于」窗口展示的内容一致）
       - name: Create Release
