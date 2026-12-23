@@ -25,7 +25,7 @@ use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
 use tray_icon::menu::accelerator::Accelerator;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{TrayIcon, TrayIconBuilder};
-use objc2::MainThreadMarker;
+use objc2::{MainThreadMarker, MainThreadOnly};
 
 use config::{CenterResizeMode, Config};
 use i18n::{tr, Lang};
