@@ -1,2 +1,2 @@
-- 正式版使用固定证书 `SizeUp Rust Signing` 签名，更新后保留辅助功能授权，不再每次重新授权
-- 优化自动构建流程：self-hosted 单个任务同时构建 arm64 与 intel，修复打包与签名环境问题
+- 自动构建完成后清理 self-hosted runner 工作目录残留产物
+- 修复 GitHub 托管 runner 导入签名证书后的信任校验
