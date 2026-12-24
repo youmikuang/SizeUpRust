@@ -19,6 +19,9 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7.0.1
+        with:
+          # 保留 self-hosted runner 上的 target/ 与构建缓存，避免每次 git clean 后全量重编译
+          clean: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -45,13 +48,17 @@ jobs:
         env:
           CERT_B64: ${{ secrets.MACOS_SIGNING_CERT_BASE64 || secrets.MACOS_CERTIFICATE }}
           CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD || secrets.MACOS_CERTIFICATE_PWD }}
+          SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY || 'SizeUp Rust Signing' }}
         run: |
           # self-hosted runner 上直接在登录钥匙串里使用本机证书（用 scripts/setup_signing_cert.sh 生成），
           # 不要创建临时 keychain 并改写用户的钥匙串搜索列表——临时 keychain 在 job 结束后被清理，
           # 后续系统进程会弹「找不到钥匙串 sizeup-signing」的对话框。
-          if [[ "${RUNNER_ENVIRONMENT:-}" == "self-hosted" ]] \
-             && security find-identity -v -p codesigning | grep -q '"SizeUp Rust Signing"'; then
-            echo "使用本机登录钥匙串中的签名证书：SizeUp Rust Signing"
+          if [[ "${RUNNER_ENVIRONMENT:-}" == "self-hosted" ]]; then
+            if security find-identity -v -p codesigning | grep -q "\"${SIGN_IDENTITY}\""; then
+              echo "使用本机登录钥匙串中的签名证书：${SIGN_IDENTITY}"
+              exit 0
+            fi
+            echo "::warning::self-hosted runner 缺少签名证书 ${SIGN_IDENTITY}，不改写本机钥匙串，正式版将回退 ad-hoc 签名（更新后需重新授权辅助功能）；请在本机运行 scripts/setup_signing_cert.sh"
             exit 0
           fi
           # GitHub 托管 runner 是临时的，用 Secrets 里的 .p12 建临时 keychain 导入。
@@ -65,22 +72,34 @@ jobs:
               security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
               security import "$P12" \
                 -k "$KEYCHAIN" -P "${CERT_PASSWORD:-}" -T /usr/bin/codesign
+              # 自签证书必须设为受信任，否则 find-identity / codesign --verify 不会认可该身份
+              CERT_PEM="$RUNNER_TEMP/sizeup-signing-cert.pem"
+              if openssl pkcs12 -in "$P12" -clcerts -nokeys -passin "pass:${CERT_PASSWORD:-}" -out "$CERT_PEM" 2>/dev/null; then
+                security add-trusted-cert -r trustRoot -k "$KEYCHAIN" "$CERT_PEM" >/dev/null
+                rm -f "$CERT_PEM"
+              else
+                echo "::warning::无法从 .p12 提取证书以设置信任，签名验证可能失败"
+              fi
               rm -f "$P12"
               security set-key-partition-list -S apple-tool:,apple:,codesign: \
                 -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
               security list-keychains -d user -s "$KEYCHAIN"
               security default-keychain -s "$KEYCHAIN"
               security find-identity -v -p codesigning "$KEYCHAIN"
+              if ! security find-identity -v -p codesigning | grep -q "\"${SIGN_IDENTITY}\""; then
+                echo "error: 导入证书后未找到代码签名身份 ${SIGN_IDENTITY}" >&2
+                exit 1
+              fi
               exit 0
             fi
             rm -f "$P12"
             echo "::warning::Secrets 中的签名证书不是有效的 base64 .p12，忽略并使用本机证书"
           fi
-          if security find-identity -v -p codesigning | grep -q '"SizeUp Rust Signing"'; then
-            echo "使用本机钥匙串中的签名证书：SizeUp Rust Signing（未使用 Secrets）"
+          if security find-identity -v -p codesigning | grep -q "\"${SIGN_IDENTITY}\""; then
+            echo "使用本机钥匙串中的签名证书：${SIGN_IDENTITY}（未使用 Secrets）"
             exit 0
           fi
-          echo "::warning::未配置签名证书（MACOS_SIGNING_CERT_BASE64），且本机钥匙串中没有 SizeUp Rust Signing，正式版将回退 ad-hoc 签名（更新后需重新授权辅助功能）"
+          echo "::warning::未配置签名证书（MACOS_SIGNING_CERT_BASE64），且本机钥匙串中没有 ${SIGN_IDENTITY}，正式版将回退 ad-hoc 签名（更新后需重新授权辅助功能）"
 
       # 对两个架构分别打包 .app / 签名 / 生成 DMG
       - name: Bundle, sign and package (arm64 + intel)
@@ -187,6 +206,12 @@ jobs:
           name: dmg-${{ github.ref_name }}
           path: SizeUpRust-*.dmg
           retention-days: 30
+
+      # 构建产物清理：self-hosted runner 的 work 目录会一直保留，dist/、DMG、临时 json 等
+      # 每次构建都会残留；上传 artifact 后清掉（保留 target/ 以免下次全量重编译）。
+      - name: Clean build outputs
+        if: always()
+        run: rm -rf dist AppIcon.icns dmg-*.json SizeUpRust-*.dmg "$RUNNER_TEMP/npm-cache"
 
   release:
     name: Create GitHub Release
