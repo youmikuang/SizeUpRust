@@ -108,35 +108,35 @@ jobs:
             cp "assets/app/icon_8192x8192.png" "$APP_DIR/Contents/Resources/AppIcon-8k.png"
 
             cat > "$APP_DIR/Contents/Info.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleName</key>
-    <string>SizeUpRust</string>
-    <key>CFBundleDisplayName</key>
-    <string>SizeUpRust</string>
-    <key>CFBundleIdentifier</key>
-    <string>com.sizeup-rust.app</string>
-    <key>CFBundleVersion</key>
-    <string>${VERSION}</string>
-    <key>CFBundleShortVersionString</key>
-    <string>${VERSION}</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>CFBundleExecutable</key>
-    <string>SizeUpRust</string>
-    <key>CFBundleIconFile</key>
-    <string>AppIcon</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>12.0</string>
-    <key>LSUIElement</key>
-    <true/>
-    <key>NSHighResolutionCapable</key>
-    <true/>
-</dict>
-</plist>
-EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleName</key>
+              <string>SizeUpRust</string>
+              <key>CFBundleDisplayName</key>
+              <string>SizeUpRust</string>
+              <key>CFBundleIdentifier</key>
+              <string>com.sizeup-rust.app</string>
+              <key>CFBundleVersion</key>
+              <string>${VERSION}</string>
+              <key>CFBundleShortVersionString</key>
+              <string>${VERSION}</string>
+              <key>CFBundlePackageType</key>
+              <string>APPL</string>
+              <key>CFBundleExecutable</key>
+              <string>SizeUpRust</string>
+              <key>CFBundleIconFile</key>
+              <string>AppIcon</string>
+              <key>LSMinimumSystemVersion</key>
+              <string>12.0</string>
+              <key>LSUIElement</key>
+              <true/>
+              <key>NSHighResolutionCapable</key>
+              <true/>
+          </dict>
+          </plist>
+          EOF
 
             # 必须与本地 build_app.sh 使用同一个证书名和 Bundle ID：
             # 这样正式版更新后、以及与本地测试版共存时，TCC 辅助功能授权仍然有效。
@@ -153,18 +153,18 @@ EOF
             # 布局需与 scripts/gen_dmg_background.py 中的背景图一致。
             APP_PATH="${{ github.workspace }}/$APP_DIR"
             cat > "dmg-${ARCH}.json" <<EOF
-{
-  "title": "SizeUpRust",
-  "icon": "$APP_PATH/Contents/Resources/AppIcon.icns",
-  "background": "${{ github.workspace }}/assets/dmg/background.png",
-  "icon-size": 96,
-  "window": { "size": { "width": 660, "height": 400 } },
-  "contents": [
-    { "x": 180, "y": 200, "type": "file", "path": "$APP_PATH" },
-    { "x": 480, "y": 200, "type": "link", "path": "/Applications" }
-  ]
-}
-EOF
+          {
+            "title": "SizeUpRust",
+            "icon": "$APP_PATH/Contents/Resources/AppIcon.icns",
+            "background": "${{ github.workspace }}/assets/dmg/background.png",
+            "icon-size": 96,
+            "window": { "size": { "width": 660, "height": 400 } },
+            "contents": [
+              { "x": 180, "y": 200, "type": "file", "path": "$APP_PATH" },
+              { "x": 480, "y": 200, "type": "link", "path": "/Applications" }
+            ]
+          }
+          EOF
             npx --yes appdmg@0.6.6 "dmg-${ARCH}.json" "SizeUpRust-${ARCH}.dmg"
           done
           rm -f AppIcon.icns
