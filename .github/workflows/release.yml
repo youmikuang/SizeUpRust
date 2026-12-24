@@ -11,24 +11,10 @@ env:
 
 jobs:
   build:
-    name: Build ${{ matrix.dmg_prefix }} (${{ matrix.arch }})
-    runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - variant: personal
-            features: ""
-            dmg_prefix: SizeUpRust
-            sign_identity: "SizeUp Rust Signing"
-            arch: arm64
-            target: aarch64-apple-darwin
-          - variant: personal
-            features: ""
-            dmg_prefix: SizeUpRust
-            sign_identity: "SizeUp Rust Signing"
-            arch: intel
-            target: x86_64-apple-darwin
+    # 单个 job 同时构建 arm64 与 intel：只需要抢到一次 macOS runner，
+    # 避免两个并行 job 因 runner 容量不足而整体失败。
+    name: Build macOS apps (arm64 + intel)
+    runs-on: self-hosted
 
     steps:
       - name: Checkout code
@@ -37,7 +23,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache cargo registry
         uses: actions/cache@v6.1.0
@@ -46,13 +32,17 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-multi-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-${{ matrix.target }}-
+            ${{ runner.os }}-cargo-multi-
             ${{ runner.os }}-cargo-
 
-      - name: Build ${{ matrix.variant }} (${{ matrix.arch }})
-        run: cargo build --release ${{ matrix.features }} --target ${{ matrix.target }}
+      # 两个架构分别构建（各自独立 target 目录，可并行）
+      - name: Build arm64
+        run: cargo build --release --target aarch64-apple-darwin
+
+      - name: Build intel
+        run: cargo build --release --target x86_64-apple-darwin
 
       # 与本地 build_app.sh 使用同一张自签证书和同一个 Bundle ID 签名：
       # designated requirement 固定后，正式版每次更新、以及本地测试版与正式版之间
@@ -83,107 +73,107 @@ jobs:
           security default-keychain -s "$KEYCHAIN"
           security find-identity -v -p codesigning "$KEYCHAIN"
 
-      - name: Bundle app
-        run: |
-          APP_DIR="dist/${{ matrix.dmg_prefix }}-${{ matrix.arch }}/SizeUpRust.app"
-          BIN="target/${{ matrix.target }}/release/sizeup-rust"
-          VERSION=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')
-          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
-          cp "$BIN" "$APP_DIR/Contents/MacOS/SizeUpRust"
-          chmod +x "$APP_DIR/Contents/MacOS/SizeUpRust"
-
-          # Icon: --dump-icon must run on the runner's host architecture, not on the
-          # cross-compiled target binary.
-          HOST_TARGET=$(rustc -vV | sed -n 's/^host: //p')
-          if [ "$HOST_TARGET" = "${{ matrix.target }}" ]; then
-            ICON_BIN="$BIN"
-          else
-            cargo build --release ${{ matrix.features }} --target "$HOST_TARGET"
-            ICON_BIN="target/$HOST_TARGET/release/sizeup-rust"
-          fi
-          ICONSET_DIR="AppIcon-${{ matrix.dmg_prefix }}-${{ matrix.arch }}.iconset"
-          mkdir -p "$ICONSET_DIR"
-          "$ICON_BIN" --dump-icon "$ICONSET_DIR"
-          iconutil -c icns "$ICONSET_DIR" -o "$APP_DIR/Contents/Resources/AppIcon.icns"
-          rm -rf "$ICONSET_DIR"
-
-          # Resources
-          cp "assets/about/Credits.rtf" "$APP_DIR/Contents/Resources/"
-          cp "assets/app/icon_8192x8192.png" "$APP_DIR/Contents/Resources/AppIcon-8k.png"
-
-          # Info.plist
-          cat > "$APP_DIR/Contents/Info.plist" <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-              <key>CFBundleName</key>
-              <string>SizeUpRust</string>
-              <key>CFBundleDisplayName</key>
-              <string>SizeUpRust</string>
-              <key>CFBundleIdentifier</key>
-              <string>com.sizeup-rust.app</string>
-              <key>CFBundleVersion</key>
-              <string>${VERSION}</string>
-              <key>CFBundleShortVersionString</key>
-              <string>${VERSION}</string>
-              <key>CFBundlePackageType</key>
-              <string>APPL</string>
-              <key>CFBundleExecutable</key>
-              <string>SizeUpRust</string>
-              <key>CFBundleIconFile</key>
-              <string>AppIcon</string>
-              <key>LSMinimumSystemVersion</key>
-              <string>12.0</string>
-              <key>LSUIElement</key>
-              <true/>
-              <key>NSHighResolutionCapable</key>
-              <true/>
-          </dict>
-          </plist>
-          EOF
-
-      - name: Sign app
+      # 对两个架构分别打包 .app / 签名 / 生成 DMG
+      - name: Bundle, sign and package (arm64 + intel)
         env:
           SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY || 'SizeUp Rust Signing' }}
         run: |
-          APP_DIR="dist/${{ matrix.dmg_prefix }}-${{ matrix.arch }}/SizeUpRust.app"
-          # 必须与本地 build_app.sh 使用同一个证书名和 Bundle ID：
-          # 这样正式版更新后、以及与本地测试版共存时，TCC 辅助功能授权仍然有效。
-          if security find-identity -v -p codesigning | grep -q "\"${SIGN_IDENTITY}\""; then
-            echo "Signing with stable identity: $SIGN_IDENTITY"
-            codesign --force --deep --sign "$SIGN_IDENTITY" --identifier "com.sizeup-rust.app" "$APP_DIR"
-            codesign --verify --deep --strict "$APP_DIR"
-          else
-            echo "::warning::未找到签名证书 ${SIGN_IDENTITY}，回退 ad-hoc 签名（更新后需重新授权辅助功能）"
-            codesign --force --deep --sign - --identifier "com.sizeup-rust.app" "$APP_DIR"
+          VERSION=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')
+          HOST_TARGET=$(rustc -vV | sed -n 's/^host: //p')
+
+          # --dump-icon 必须在宿主架构上运行（交叉编译的 intel 二进制在 arm64 runner 上跑不了）
+          ICON_BIN="target/aarch64-apple-darwin/release/sizeup-rust"
+          if [ "$HOST_TARGET" != "aarch64-apple-darwin" ]; then
+            cargo build --release --target "$HOST_TARGET"
+            ICON_BIN="target/$HOST_TARGET/release/sizeup-rust"
           fi
+          ICONSET_DIR="AppIcon.iconset"
+          mkdir -p "$ICONSET_DIR"
+          "$ICON_BIN" --dump-icon "$ICONSET_DIR"
+          iconutil -c icns "$ICONSET_DIR" -o "AppIcon.icns"
+          rm -rf "$ICONSET_DIR"
 
-      # 安装窗口：应用图标在左、Applications 在右，中间用箭头连接；
-      # 布局需与 scripts/gen_dmg_background.py 中的背景图一致。
-      - name: Create DMG
-        run: |
-          APP_PATH="${{ github.workspace }}/dist/${{ matrix.dmg_prefix }}-${{ matrix.arch }}/SizeUpRust.app"
-          cat > "dmg-${{ matrix.dmg_prefix }}-${{ matrix.arch }}.json" <<EOF
-          {
-            "title": "SizeUpRust",
-            "icon": "$APP_PATH/Contents/Resources/AppIcon.icns",
-            "background": "${{ github.workspace }}/assets/dmg/background.png",
-            "icon-size": 96,
-            "window": { "size": { "width": 660, "height": 400 } },
-            "contents": [
-              { "x": 180, "y": 200, "type": "file", "path": "$APP_PATH" },
-              { "x": 480, "y": 200, "type": "link", "path": "/Applications" }
-            ]
-          }
-          EOF
-          npx --yes appdmg@0.6.6 "dmg-${{ matrix.dmg_prefix }}-${{ matrix.arch }}.json" "${{ matrix.dmg_prefix }}-${{ matrix.arch }}.dmg"
+          for ARCH in arm64 intel; do
+            case "$ARCH" in
+              arm64) TARGET="aarch64-apple-darwin" ;;
+              intel) TARGET="x86_64-apple-darwin" ;;
+            esac
+            APP_DIR="dist/SizeUpRust-${ARCH}/SizeUpRust.app"
+            rm -rf "$APP_DIR"
+            mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+            cp "target/${TARGET}/release/sizeup-rust" "$APP_DIR/Contents/MacOS/SizeUpRust"
+            chmod +x "$APP_DIR/Contents/MacOS/SizeUpRust"
+            cp "AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
+            cp "assets/about/Credits.rtf" "$APP_DIR/Contents/Resources/"
+            cp "assets/app/icon_8192x8192.png" "$APP_DIR/Contents/Resources/AppIcon-8k.png"
 
-      - name: Upload DMG artifact
+            cat > "$APP_DIR/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>SizeUpRust</string>
+    <key>CFBundleDisplayName</key>
+    <string>SizeUpRust</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.sizeup-rust.app</string>
+    <key>CFBundleVersion</key>
+    <string>${VERSION}</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${VERSION}</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleExecutable</key>
+    <string>SizeUpRust</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>12.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+EOF
+
+            # 必须与本地 build_app.sh 使用同一个证书名和 Bundle ID：
+            # 这样正式版更新后、以及与本地测试版共存时，TCC 辅助功能授权仍然有效。
+            if security find-identity -v -p codesigning | grep -q "\"${SIGN_IDENTITY}\""; then
+              echo "Signing ${ARCH} with stable identity: $SIGN_IDENTITY"
+              codesign --force --deep --sign "$SIGN_IDENTITY" --identifier "com.sizeup-rust.app" "$APP_DIR"
+              codesign --verify --deep --strict "$APP_DIR"
+            else
+              echo "::warning::未找到签名证书 ${SIGN_IDENTITY}（${ARCH}），回退 ad-hoc 签名（更新后需重新授权辅助功能）"
+              codesign --force --deep --sign - --identifier "com.sizeup-rust.app" "$APP_DIR"
+            fi
+
+            # 安装窗口：应用图标在左、Applications 在右，中间用箭头连接；
+            # 布局需与 scripts/gen_dmg_background.py 中的背景图一致。
+            APP_PATH="${{ github.workspace }}/$APP_DIR"
+            cat > "dmg-${ARCH}.json" <<EOF
+{
+  "title": "SizeUpRust",
+  "icon": "$APP_PATH/Contents/Resources/AppIcon.icns",
+  "background": "${{ github.workspace }}/assets/dmg/background.png",
+  "icon-size": 96,
+  "window": { "size": { "width": 660, "height": 400 } },
+  "contents": [
+    { "x": 180, "y": 200, "type": "file", "path": "$APP_PATH" },
+    { "x": 480, "y": 200, "type": "link", "path": "/Applications" }
+  ]
+}
+EOF
+            npx --yes appdmg@0.6.6 "dmg-${ARCH}.json" "SizeUpRust-${ARCH}.dmg"
+          done
+          rm -f AppIcon.icns
+
+      - name: Upload DMG artifacts
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: dmg-${{ matrix.dmg_prefix }}-${{ matrix.arch }}-${{ github.ref_name }}
-          path: ${{ matrix.dmg_prefix }}-${{ matrix.arch }}.dmg
+          name: dmg-${{ github.ref_name }}
+          path: SizeUpRust-*.dmg
           retention-days: 30
 
   release:
