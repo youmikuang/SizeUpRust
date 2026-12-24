@@ -165,7 +165,10 @@ jobs:
             ]
           }
           EOF
-            npx --yes appdmg@0.6.6 "dmg-${ARCH}.json" "SizeUpRust-${ARCH}.dmg"
+            # 使用独立缓存目录而不是 ~/.npm 的共享 npx 缓存：共享缓存里的 macos-alias
+            # 原生模块可能是在其他 Node 版本下编译的（NODE_MODULE_VERSION 不匹配），
+            # 会造成 ERR_DLOPEN_FAILED。每次运行在 runner 临时目录重新安装 appdmg。
+            NPM_CONFIG_CACHE="$RUNNER_TEMP/npm-cache" npx --yes appdmg@0.6.6 "dmg-${ARCH}.json" "SizeUpRust-${ARCH}.dmg"
           done
           rm -f AppIcon.icns
 
