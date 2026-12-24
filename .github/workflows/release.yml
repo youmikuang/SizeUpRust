@@ -46,8 +46,15 @@ jobs:
           CERT_B64: ${{ secrets.MACOS_SIGNING_CERT_BASE64 || secrets.MACOS_CERTIFICATE }}
           CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD || secrets.MACOS_CERTIFICATE_PWD }}
         run: |
-          # 优先尝试用 Secrets 里的证书；若未配置或内容无法解码，则在 self-hosted runner 上
-          # 回退使用本机登录钥匙串里的 SizeUp Rust Signing 证书（用 scripts/setup_signing_cert.sh 生成）。
+          # self-hosted runner 上直接在登录钥匙串里使用本机证书（用 scripts/setup_signing_cert.sh 生成），
+          # 不要创建临时 keychain 并改写用户的钥匙串搜索列表——临时 keychain 在 job 结束后被清理，
+          # 后续系统进程会弹「找不到钥匙串 sizeup-signing」的对话框。
+          if [[ "${RUNNER_ENVIRONMENT:-}" == "self-hosted" ]] \
+             && security find-identity -v -p codesigning | grep -q '"SizeUp Rust Signing"'; then
+            echo "使用本机登录钥匙串中的签名证书：SizeUp Rust Signing"
+            exit 0
+          fi
+          # GitHub 托管 runner 是临时的，用 Secrets 里的 .p12 建临时 keychain 导入。
           if [[ -n "${CERT_B64}" ]]; then
             P12="$RUNNER_TEMP/sizeup-signing.p12"
             if printf '%s' "${CERT_B64}" | tr -d '\n\r \t' | base64 -D > "$P12" 2>/dev/null && [[ -s "$P12" ]]; then
