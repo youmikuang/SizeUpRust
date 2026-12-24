@@ -46,30 +46,34 @@ jobs:
           CERT_B64: ${{ secrets.MACOS_SIGNING_CERT_BASE64 || secrets.MACOS_CERTIFICATE }}
           CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD || secrets.MACOS_CERTIFICATE_PWD }}
         run: |
-          if [[ -z "${CERT_B64}" ]]; then
-            # self-hosted runner 上证书可能已经在本机登录钥匙串里（用 scripts/setup_signing_cert.sh 生成）；
-            # 能找到就不再警告，后续签名步骤会直接使用它。
-            if security find-identity -v -p codesigning | grep -q '"SizeUp Rust Signing"'; then
-              echo "使用本机钥匙串中的签名证书：SizeUp Rust Signing（未配置 Secrets）"
+          # 优先尝试用 Secrets 里的证书；若未配置或内容无法解码，则在 self-hosted runner 上
+          # 回退使用本机登录钥匙串里的 SizeUp Rust Signing 证书（用 scripts/setup_signing_cert.sh 生成）。
+          if [[ -n "${CERT_B64}" ]]; then
+            P12="$RUNNER_TEMP/sizeup-signing.p12"
+            if printf '%s' "${CERT_B64}" | tr -d '\n\r \t' | base64 -D > "$P12" 2>/dev/null && [[ -s "$P12" ]]; then
+              KEYCHAIN="$RUNNER_TEMP/sizeup-signing.keychain-db"
+              KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+              security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+              security set-keychain-settings -lut 21600 "$KEYCHAIN"
+              security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+              security import "$P12" \
+                -k "$KEYCHAIN" -P "${CERT_PASSWORD:-}" -T /usr/bin/codesign
+              rm -f "$P12"
+              security set-key-partition-list -S apple-tool:,apple:,codesign: \
+                -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+              security list-keychains -d user -s "$KEYCHAIN"
+              security default-keychain -s "$KEYCHAIN"
+              security find-identity -v -p codesigning "$KEYCHAIN"
               exit 0
             fi
-            echo "::warning::未配置签名证书（MACOS_SIGNING_CERT_BASE64），且本机钥匙串中没有 SizeUp Rust Signing，正式版将回退 ad-hoc 签名（更新后需重新授权辅助功能）"
+            rm -f "$P12"
+            echo "::warning::Secrets 中的签名证书不是有效的 base64 .p12，忽略并使用本机证书"
+          fi
+          if security find-identity -v -p codesigning | grep -q '"SizeUp Rust Signing"'; then
+            echo "使用本机钥匙串中的签名证书：SizeUp Rust Signing（未使用 Secrets）"
             exit 0
           fi
-          KEYCHAIN="$RUNNER_TEMP/sizeup-signing.keychain-db"
-          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          printf '%s' "${CERT_B64}" | tr -d '\n\r ' | base64 -D > "$RUNNER_TEMP/sizeup-signing.p12"
-          security import "$RUNNER_TEMP/sizeup-signing.p12" \
-            -k "$KEYCHAIN" -P "${CERT_PASSWORD:-}" -T /usr/bin/codesign
-          rm -f "$RUNNER_TEMP/sizeup-signing.p12"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: \
-            -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
-          security list-keychains -d user -s "$KEYCHAIN"
-          security default-keychain -s "$KEYCHAIN"
-          security find-identity -v -p codesigning "$KEYCHAIN"
+          echo "::warning::未配置签名证书（MACOS_SIGNING_CERT_BASE64），且本机钥匙串中没有 SizeUp Rust Signing，正式版将回退 ad-hoc 签名（更新后需重新授权辅助功能）"
 
       # 对两个架构分别打包 .app / 签名 / 生成 DMG
       - name: Bundle, sign and package (arm64 + intel)
