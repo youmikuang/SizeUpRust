@@ -47,7 +47,13 @@ jobs:
           CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD || secrets.MACOS_CERTIFICATE_PWD }}
         run: |
           if [[ -z "${CERT_B64}" ]]; then
-            echo "::warning::未配置签名证书（MACOS_SIGNING_CERT_BASE64），正式版将回退 ad-hoc 签名（更新后需重新授权辅助功能）"
+            # self-hosted runner 上证书可能已经在本机登录钥匙串里（用 scripts/setup_signing_cert.sh 生成）；
+            # 能找到就不再警告，后续签名步骤会直接使用它。
+            if security find-identity -v -p codesigning | grep -q '"SizeUp Rust Signing"'; then
+              echo "使用本机钥匙串中的签名证书：SizeUp Rust Signing（未配置 Secrets）"
+              exit 0
+            fi
+            echo "::warning::未配置签名证书（MACOS_SIGNING_CERT_BASE64），且本机钥匙串中没有 SizeUp Rust Signing，正式版将回退 ad-hoc 签名（更新后需重新授权辅助功能）"
             exit 0
           fi
           KEYCHAIN="$RUNNER_TEMP/sizeup-signing.keychain-db"
