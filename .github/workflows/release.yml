@@ -25,17 +25,9 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
-      - name: Cache cargo registry
-        uses: actions/cache@v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-multi-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-multi-
-            ${{ runner.os }}-cargo-
+      # self-hosted runner 上不需要 actions/cache：target/ 和 ~/.cargo/registry 本来就会
+      # 保留在本机工作目录和 home 里。上传 200MB+ 的 target/ 到 GitHub 缓存服务会让
+      # Post job cleanup 卡很久（0% 不动），所以这里不再使用缓存步骤。
 
       # 两个架构分别构建（各自独立 target 目录，可并行）
       - name: Build arm64
