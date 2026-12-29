@@ -68,22 +68,31 @@ fn label(mtm: MainThreadMarker, text: &str, size: f64, bold: bool, frame: NSRect
     l
 }
 
-/// 从双语的 VERSIONLOG.md 中取出指定语言的分节。
+/// 「关于」窗口展示的双语顺序：跟随系统时，系统首选语言排在前面，另一种排后面。
 ///
-/// 文件格式为 `## 中文` / `## English` 两个二级标题，各标题下是该语言的条目。
-/// 若找不到对应分节，回退到整份内容，保证 About 窗口永远不会空白。
-fn release_notes_for_lang(lang: Lang) -> String {
-    let heading = match lang {
-        Lang::Chinese => "## 中文",
-        Lang::English => "## English",
+/// 返回 `(第一语言, 第二语言)`。VERSIONLOG.md 固定为 `## 中文` / `## English` 两节，
+/// About 窗口两节都展示（与 GitHub Release 说明一致），只是按用户语言调整先后。
+fn release_notes_lang_order(lang: Lang) -> (Lang, Lang) {
+    match lang {
+        Lang::Chinese => (Lang::Chinese, Lang::English),
+        Lang::English => (Lang::English, Lang::Chinese),
         Lang::System => {
-            // 跟随系统时，按 macOS 当前首选语言判断；判断不出来默认英文
             let zh = NSLocale::preferredLanguages()
                 .firstObject()
                 .map(|s| s.to_string().to_lowercase().starts_with("zh"))
                 .unwrap_or(false);
-            if zh { "## 中文" } else { "## English" }
+            if zh { (Lang::Chinese, Lang::English) } else { (Lang::English, Lang::Chinese) }
         }
+    }
+}
+
+/// 从双语的 VERSIONLOG.md 中取出指定语言的分节（含 `## 标题` 行）。
+/// 保留标题是为了让渲染器把它画成小标题，两种语言之间自然分隔。
+fn release_notes_section(lang: Lang) -> Option<String> {
+    let heading = match lang {
+        Lang::Chinese => "## 中文",
+        Lang::English => "## English",
+        Lang::System => return None,
     };
     let mut out = String::new();
     let mut in_section = false;
@@ -91,6 +100,10 @@ fn release_notes_for_lang(lang: Lang) -> String {
         let t = line.trim();
         if t.starts_with("## ") {
             in_section = t == heading;
+            if in_section {
+                out.push_str(heading);
+                out.push('\n');
+            }
             continue;
         }
         if in_section {
@@ -98,38 +111,60 @@ fn release_notes_for_lang(lang: Lang) -> String {
             out.push('\n');
         }
     }
-    if out.trim().is_empty() { VERSIONLOG.to_string() } else { out }
+    if out.trim().is_empty() { None } else { Some(out) }
+}
+
+/// 「关于」窗口实际展示的更新内容：两种语言按用户语言顺序拼接。
+/// 某一节缺失时只展示另一节；两节都没有时回退整份文件，保证窗口不会空白。
+fn release_notes_for_lang(lang: Lang) -> String {
+    let (first, second) = release_notes_lang_order(lang);
+    match (release_notes_section(first), release_notes_section(second)) {
+        (Some(a), Some(b)) => format!("{a}\n{b}"),
+        (Some(a), None) | (None, Some(a)) => a,
+        (None, None) => VERSIONLOG.to_string(),
+    }
 }
 
 #[cfg(test)]
 mod notes_tests {
     use super::*;
 
-    /// 中文条目只含「## 中文」分节下的内容，不混入英文（反之亦然）。
-    /// 断言「含 CJK 字符」而不是具体句子，避免每次改 VERSIONLOG 都要改测试。
+    /// 单节提取：中文节只含中文、英文节只含英文（用 CJK 字符判断，与具体文案解耦）
     #[test]
-    fn picks_only_the_matching_language_section() {
+    fn section_contains_only_its_language() {
         let has_cjk = |s: &str| s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
-        let zh = release_notes_for_lang(Lang::Chinese);
-        let en = release_notes_for_lang(Lang::English);
-        assert!(zh.lines().any(|l| l.trim_start().starts_with("- ")), "中文分节应有条目: {zh}");
-        assert!(en.lines().any(|l| l.trim_start().starts_with("- ")), "英文分节应有条目: {en}");
-        assert!(has_cjk(&zh), "中文分节应含中文: {zh}");
-        assert!(!has_cjk(&en), "英文分节不应含中文: {en}");
-        assert_ne!(zh, en, "两种语言不应取到同一分节");
+        let zh = release_notes_section(Lang::Chinese).expect("应有中文节");
+        let en = release_notes_section(Lang::English).expect("应有英文节");
+        assert!(zh.lines().any(|l| l.trim_start().starts_with("- ")), "{zh}");
+        assert!(en.lines().any(|l| l.trim_start().starts_with("- ")), "{en}");
+        assert!(has_cjk(&zh) && !has_cjk(&en), "中文节不应混入英文，反之亦然");
+        assert!(release_notes_section(Lang::System).is_none(), "System 不是具体分节");
     }
 
-    /// 分节标题不在条目正文中出现
+    /// About 窗口两种语言都展示，且用户语言排在前面
     #[test]
-    fn section_headings_are_not_rendered() {
-        for lang in [Lang::Chinese, Lang::English] {
+    fn about_shows_both_languages_user_first() {
+        let has_cjk = |s: &str| s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+        for (lang, zh_first) in [(Lang::Chinese, true), (Lang::English, false)] {
             let body = release_notes_for_lang(lang);
-            assert!(!body.contains("## 中文") && !body.contains("## English"), "{body}");
+            assert!(has_cjk(&body), "应包含中文: {body}");
+            // 英文节：存在不含 CJK 的非空行
+            assert!(body.lines().any(|l| !l.trim().is_empty() && !has_cjk(l)), "应包含英文: {body}");
+            let first_zh = body.lines().find(|l| !l.trim().is_empty()).map(has_cjk).unwrap_or(false);
+            assert_eq!(first_zh, zh_first, "{lang:?} 的语言顺序错误:\n{body}");
         }
+    }
+
+    /// 两节各带一个标题行，作为视觉分隔；标题行是「## 中文」/「## English」
+    #[test]
+    fn each_section_keeps_exactly_one_heading() {
+        let body = release_notes_for_lang(Lang::Chinese);
+        assert_eq!(body.lines().filter(|l| *l == "## 中文").count(), 1, "{body}");
+        assert_eq!(body.lines().filter(|l| *l == "## English").count(), 1, "{body}");
     }
 }
 
-/// 把 VERSIONLOG.md 中当前语言的条目转成带层级样式的富文本
+/// 把双语更新内容转成带层级样式的富文本（`## ` 标题 → 15pt 粗体小标题）
 fn build_release_notes(lang: Lang) -> Retained<NSMutableAttributedString> {
     let out = NSMutableAttributedString::initWithString(
         NSMutableAttributedString::alloc(),

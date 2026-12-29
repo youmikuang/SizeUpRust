@@ -1,9 +1,9 @@
 ## 中文
 
-- 修复 0.1.10 中「检查更新」下载后误报「签名校验失败」的问题
-- 更新包签名校验现在能正确识别正式版证书
+- 「关于」窗口的更新内容改为中英双语同时显示，界面语言对应的版本排在前面
+- 修复更新包签名校验误报「签名失败」的问题
 
 ## English
 
-- Fixed the false "signature verification failed" error when downloading updates in 0.1.10
-- Update signature verification now correctly recognizes the release certificate
+- Release notes in the About window now show both Chinese and English, with the interface language listed first
+- Fixed a false "signature verification failed" error when installing updates
