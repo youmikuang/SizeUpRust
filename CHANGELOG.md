@@ -13,6 +13,11 @@ User-facing release notes live in VERSIONLOG.md, which feeds both the About wind
 VERSIONLOG.md 只保留当前版本的更新内容（不写版本标题），分为「## 中文」和「## English」两个分节；
 「关于」窗口按界面语言只展示对应分节，GitHub Release 说明展示完整双语内容。
 
+## 0.1.11 — 2026-12-29
+
+- 修复更新包签名校验：`codesign -dv` 不输出 Authority，需 `-dvv`
+  Fixed update signature verification: `codesign -dv` does not print Authority; `-dvv` is required
+
 ## 0.1.10 — 2026-12-29
 
 - README / VERSIONLOG / CHANGELOG 改为双语版

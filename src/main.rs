@@ -1503,14 +1503,17 @@ fn download_and_stage_update(
 /// 下载的更新包签名身份必须与 build_app.sh / CI 使用的一致
 const UPDATE_SIGNING_IDENTITY: &str = "SizeUp Rust Signing";
 
-/// `codesign -dv` 输出中的 Authority（签名证书名）；ad-hoc 签名没有 Authority 行
+/// `codesign -dvv` 输出中的 Authority（签名证书名）；ad-hoc 签名没有 Authority 行。
+///
+/// 必须用两个 v：`-dv` 只打印 Identifier / CDHash 等基础信息，**不输出 Authority**；
+/// 只有 `-dvv` 及以上才会打印证书链。详细信息统一写到 stderr。
 fn codesign_authority(app: &std::path::Path) -> Result<Option<String>, String> {
     let out = std::process::Command::new("codesign")
-        .arg("-dv")
+        .args(["-dvv", "--verbose"])
         .arg(app)
         .output()
         .map_err(|e| format!("无法运行 codesign: {e}"))?;
-    // -dv 总是把信息写到 stderr，退出码 0 表示签名有效
+    // 退出码 0 表示签名有效；非 0 时 stderr 是错误原因
     if !out.status.success() {
         return Err(format!(
             "签名无效：{}",
@@ -1917,6 +1920,29 @@ mod tests {
             .find(|l| l.starts_with("Authority="))
             .map(|l| l["Authority=".len()..].trim().to_string());
         assert_eq!(auth2, None);
+    }
+
+    /// 真实调用 codesign 验证 -dvv 能解析出 Authority。
+    /// 样本用 build_app.sh 产出的 target/SizeUpRust.app（若存在且已用证书签名）；
+    /// 不存在时跳过，避免 CI 托管 runner 上失败。
+    #[test]
+    fn codesign_authority_reads_real_certificate() {
+        let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/SizeUpRust.app");
+        if !sample.exists() {
+            eprintln!("skipped: {} not found", sample.display());
+            return;
+        }
+        // 只有样本本身带证书签名时才有意义；ad-hoc 样本解析出 None 是正确的
+        let auth = codesign_authority(&sample).expect("codesign 应执行成功");
+        eprintln!("sample authority: {auth:?}");
+        let raw = std::process::Command::new("codesign")
+            .args(["-dvv", "--verbose"])
+            .arg(&sample)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&raw.stderr);
+        let expect = text.lines().find(|l| l.starts_with("Authority=")).is_some();
+        assert_eq!(auth.is_some(), expect, "解析结果应与 stderr 中是否存在 Authority 行一致");
     }
 
     #[test]
