@@ -276,8 +276,8 @@ static STRINGS: &[(&str, &str, &str)] = &[
     ),
     (
         "update.available",
-        "You have {current}. Download and install {version} now? The app will restart automatically.",
-        "当前版本为 {current}，是否立即下载并安装 {version}？安装完成后会自动重启。",
+        "Download and install now?",
+        "是否立即下载并安装",
     ),
     ("update.download", "Download & Install", "下载并安装"),
     ("update.later", "Later", "稍后"),

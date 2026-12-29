@@ -93,36 +93,36 @@ fn build_release_notes() -> Retained<NSMutableAttributedString> {
                 (line.to_string(), 14.0, false, NSColor::labelColor(), 0.0, 6.0, 0.0)
             };
 
-    let font = if bold {
-        NSFont::boldSystemFontOfSize(size)
-    } else {
-        NSFont::systemFontOfSize(size)
-    };
-    let style = NSMutableParagraphStyle::new();
-    style.setParagraphSpacingBefore(before);
-    style.setParagraphSpacing(after);
-    style.setLineSpacing(4.0);
-    style.setHeadIndent(indent);
-    style.setFirstLineHeadIndent(0.0);
-    style.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+        let font = if bold {
+            NSFont::boldSystemFontOfSize(size)
+        } else {
+            NSFont::systemFontOfSize(size)
+        };
+        let style = NSMutableParagraphStyle::new();
+        style.setParagraphSpacingBefore(before);
+        style.setParagraphSpacing(after);
+        style.setLineSpacing(4.0);
+        style.setHeadIndent(indent);
+        style.setFirstLineHeadIndent(0.0);
+        style.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
 
-    let attrs: Retained<NSMutableDictionary<NSString, AnyObject>> = NSMutableDictionary::new();
-    unsafe {
-        let _: () = msg_send![&*attrs, setObject: &*font as &AnyObject, forKey: &**NSFontAttributeName];
-        let _: () = msg_send![&*attrs, setObject: &*color as &AnyObject, forKey: &**NSForegroundColorAttributeName];
-        let _: () = msg_send![&*attrs, setObject: &*style as &AnyObject, forKey: &**NSParagraphStyleAttributeName];
-    }
-    let dict: Retained<NSDictionary<NSString, AnyObject>> =
-        NSDictionary::dictionaryWithDictionary(&attrs);
-    let line_str = format!("{text}\n");
-    let piece = unsafe {
-        NSAttributedString::initWithString_attributes(
-            NSAttributedString::alloc(),
-            &NSString::from_str(&line_str),
-            Some(&dict),
-        )
-    };
-    out.appendAttributedString(&piece);
+        let attrs: Retained<NSMutableDictionary<NSString, AnyObject>> = NSMutableDictionary::new();
+        unsafe {
+            let _: () = msg_send![&*attrs, setObject: &*font as &AnyObject, forKey: &**NSFontAttributeName];
+            let _: () = msg_send![&*attrs, setObject: &*color as &AnyObject, forKey: &**NSForegroundColorAttributeName];
+            let _: () = msg_send![&*attrs, setObject: &*style as &AnyObject, forKey: &**NSParagraphStyleAttributeName];
+        }
+        let dict: Retained<NSDictionary<NSString, AnyObject>> =
+            NSDictionary::dictionaryWithDictionary(&attrs);
+        let line_str = format!("{text}\n");
+        let piece = unsafe {
+            NSAttributedString::initWithString_attributes(
+                NSAttributedString::alloc(),
+                &NSString::from_str(&line_str),
+                Some(&dict),
+            )
+        };
+        out.appendAttributedString(&piece);
     }
     out
 }

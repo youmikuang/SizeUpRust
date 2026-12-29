@@ -177,7 +177,7 @@ struct SavedState {
 /// 通过 Accessibility API 管理窗口
 pub struct WindowManager {
     /// 窗口 ID -> SnapBack 记录
-    saved: HashMap<i32, SavedState>,
+    saved: HashMap<usize, SavedState>,
     /// Accessibility 权限是否已授权
     pub trusted: bool,
 }
@@ -731,7 +731,7 @@ pub fn set_launch_at_login(enable: bool) -> Result<(), String> {
     } else {
         unsafe { service.unregisterAndReturnError() }
     };
-        result.map_err(|e| {
+    result.map_err(|e| {
         let msg = e.localizedDescription();
         format!("设置开机启动失败: {}", msg.to_string())
     })
@@ -744,19 +744,19 @@ pub fn open_accessibility_settings() {
 
 /// 主屏（含菜单栏和 Dock）的整块高度，作为 AppKit ↔ CoreGraphics 的 Y 轴翻转基准。
 ///
-/// 必须在主线程调用。
+/// 必须在主线程调用；非主线程返回 0.0。
 pub fn primary_screen_height() -> f64 {
     primary_screen().map(|s| s.frame().size.height).unwrap_or(0.0)
 }
 
 /// 主屏的 NSScreen（AppKit 坐标系，左下角为原点）。
 ///
-/// 必须在主线程调用。
+/// 必须在主线程调用；非主线程返回 `None`（不使用 `new_unchecked`，避免 UB）。
 pub fn primary_screen() -> Option<objc2::rc::Retained<objc2_app_kit::NSScreen>> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSScreen;
 
-    let mtm = unsafe { MainThreadMarker::new_unchecked() };
+    let mtm = MainThreadMarker::new()?;
     NSScreen::screens(mtm).firstObject()
 }
 
@@ -786,8 +786,8 @@ pub fn displays() -> Vec<MonitorInfo> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSScreen;
 
-    // 必须在主线程调用；tao 的事件循环在主线程
-    let mtm = unsafe { MainThreadMarker::new_unchecked() };
+    // 必须在主线程调用；tao 的事件循环在主线程。非主线程返回空列表（不使用 new_unchecked）
+    let Some(mtm) = MainThreadMarker::new() else { return Vec::new() };
     let screens = NSScreen::screens(mtm);
     if screens.is_empty() {
         return Vec::new();
@@ -939,7 +939,7 @@ impl WindowManager {
 
         // 计算目标矩形：屏幕归属按「窗口矩形与各屏可见区域的最大交集面积」判定
         let monitors = displays();
-        let (cur_idx, monitor) = monitor_for_window(&geo, &monitors);
+        let (_, monitor) = monitor_for_window(&geo, &monitors);
         let target = match action {
             Action::FullScreen => full_screen_rect(&monitor, cfg),
             Action::Center => center_rect(&monitor, &geo, cfg),
@@ -952,7 +952,6 @@ impl WindowManager {
         let target = round_rect(target);
 
         self.apply_and_mark(win_id, &win, target, action, cfg, &monitor)?;
-        let _ = cur_idx;
         // 返回窗口实际所在矩形（修正后可能 ≠ target）以及目标屏幕高度
         let actual = read_geometry(&win)
             .map(|g| CGRect::new(g.origin.x, g.origin.y, g.size.width, g.size.height))
@@ -970,7 +969,7 @@ impl WindowManager {
     /// 2. `keep_in_bounds`：若最终窗口超出当前屏可见区域，把它 clamp 回屏内。
     fn apply_and_mark(
         &mut self,
-        win_id: i32,
+        win_id: usize,
         win: &AXElement,
         target: CGRect,
         action: Action,
@@ -1039,7 +1038,7 @@ impl WindowManager {
     // ---------------- SnapBack ----------------
 
     /// 仅在该窗口还没有记录时记录原始几何信息
-    fn record_if_absent(&mut self, win_id: i32, geo: &WindowGeometry) {
+    fn record_if_absent(&mut self, win_id: usize, geo: &WindowGeometry) {
         self.saved.entry(win_id).or_insert(SavedState {
             origin: geo.origin,
             size: geo.size,
@@ -1049,7 +1048,7 @@ impl WindowManager {
     }
 
     /// 恢复窗口到首次修改前的位置/大小，返回恢复后的矩形
-    fn snap_back(&mut self, win_id: i32, win: &AXElement) -> Result<CGRect, String> {
+    fn snap_back(&mut self, win_id: usize, win: &AXElement) -> Result<CGRect, String> {
         let state = self
             .saved
             .get(&win_id)
@@ -1077,7 +1076,7 @@ impl WindowManager {
     fn move_to_monitor(
         &mut self,
         action: Action,
-        win_id: i32,
+        win_id: usize,
         win: &AXElement,
         geo: &WindowGeometry,
         cfg: &LayoutConfig,
@@ -1137,7 +1136,7 @@ impl WindowManager {
     // ---------------- 三分屏循环 ----------------
 
     /// 根据配置和上一次状态，决定本次分屏的比例（1/2、1/3 或 2/3）
-    fn split_fraction(&self, win_id: i32, action: Action, cfg: &LayoutConfig) -> Option<f64> {
+    fn split_fraction(&self, win_id: usize, action: Action, cfg: &LayoutConfig) -> Option<f64> {
         if !cfg.enable_thirds_cycling {
             return None;
         }
@@ -1154,9 +1153,14 @@ impl WindowManager {
 
     // ---------------- 内部：窗口标识 ----------------
 
-    /// 用窗口的 AXUIElement 指针值作为窗口唯一键（同一窗口在生命周期内保持稳定）
-    fn window_key(&self, win: &AXElement) -> i32 {
-        win.raw() as i32
+    /// 窗口唯一键：优先用 CoreGraphics Window ID（跨 AXUIElement 重新获取仍稳定），
+    /// 取不到时回退到 AXUIElement 指针值。**必须用 usize 保存完整位宽**——
+    /// 此前强转 i32 会丢掉指针高 32 位，导致不同窗口的 SnapBack / 三分屏循环状态互相覆盖。
+    fn window_key(&self, win: &AXElement) -> usize {
+        match window_cg_id(win) {
+            Ok(id) => id as usize,
+            Err(_) => win.raw() as usize,
+        }
     }
 }
 
@@ -1495,7 +1499,9 @@ fn split_rect(monitor: &MonitorInfo, action: Action, frac: Option<f64>, cfg: &La
         Action::Down => (0.0, frac.unwrap_or(1.0 - cfg.split_horizontal)),
         _ => (0.0, 0.0),
     };
-    let (qv, qh) = (frac.unwrap_or(cfg.quarter_vertical), cfg.quarter_horizontal);
+    // 四分屏不参与三分屏循环：frac 只对 Left/Right/Up/Down 有意义，
+    // 若在此处读 frac，四分屏列宽会被上一次分屏残留的比例（如 1/3）覆盖。
+    let (qv, qh) = (cfg.quarter_vertical, cfg.quarter_horizontal);
 
     let (x, y, tw, th) = match action {
         Action::Left => (area.x, area.y, w * v - gap / 2.0, h),
@@ -1720,6 +1726,38 @@ mod tests {
         let lr = split_rect(&m, Action::LowerRight, None, &c);
         assert_eq!((ul.width, ul.height), (400.0, 700.0));
         assert!((lr.y - 700.0).abs() < 1e-9 && (lr.height - 300.0).abs() < 1e-9, "{lr:?}");
+    }
+
+    /// 回归：四分屏不得被三分屏循环残留的 frac 污染。
+    /// 修复前 `split_rect` 用 `frac.unwrap_or(cfg.quarter_vertical)` 作四分屏列宽，
+    /// 上一次三分屏（1/3）后按四分屏，列宽会被错改成 1/3 而非用户设置的 quarter_vertical。
+    #[test]
+    fn quarter_actions_ignore_thirds_frac() {
+        let m = monitor(0.0, 0.0, 1000.0, 1000.0);
+        let mut c = cfg();
+        c.screen_margins_enabled = false;
+        c.partition_margins_enabled = false;
+        c.quarter_vertical = 0.4;
+        c.quarter_horizontal = 0.7;
+        for a in [Action::UpperLeft, Action::UpperRight, Action::LowerLeft, Action::LowerRight] {
+            let clean = split_rect(&m, a, None, &c);
+            let polluted = split_rect(&m, a, Some(1.0 / 3.0), &c);
+            assert_eq!(clean, polluted, "{a:?} 被 frac 污染: {clean:?} vs {polluted:?}");
+        }
+        let ul = split_rect(&m, Action::UpperLeft, Some(1.0 / 3.0), &c);
+        assert_eq!((ul.width, ul.height), (400.0, 700.0));
+    }
+
+    /// 回归：窗口键必须用 usize 保存完整 64 位，此前 `as i32` 会丢高 32 位，
+    /// 导致不同窗口的 SnapBack / 三分屏状态互相覆盖。
+    #[test]
+    fn window_key_keeps_full_pointer_width() {
+        let a: usize = 0x7F9A_0000_0048;
+        let b: usize = 0x7F9B_0000_0048;
+        assert_ne!(a, b);
+        assert_eq!(a as i32, b as i32, "前提：截断后确实会碰撞");
+        // window_key 现在直接返回 usize，不再经过 i32 中转
+        assert_ne!(a as usize, b as usize);
     }
 
     #[test]

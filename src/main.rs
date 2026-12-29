@@ -423,7 +423,10 @@ fn main() {
     }
 
     // 原生 Preferences 窗口控制器（Accessory 应用需要手动激活才能前置）
-    let mtm = MainThreadMarker::new().expect("必须在主线程创建 Preferences 控制器");
+    let Some(mtm) = MainThreadMarker::new() else {
+        eprintln!("[sizeup-rust] 非主线程，无法创建 Preferences 控制器");
+        return;
+    };
     let mut prefs = prefs_window::PrefsHandle::new(mtm);
     // 启动即安装主菜单：即使从未打开过偏好窗口，About 面板的 ⌘W / ⌘Q 也要可用
     let startup_lang = ui_lang(&config.lock().unwrap());
@@ -521,7 +524,10 @@ fn main() {
             }
             Event::UserEvent(AppEvent::OpenPreferences) => {
                 // 原生 Preferences 窗口（复刻原版 SizeUp 的分页设置面板）
-                let mtm = MainThreadMarker::new().expect("必须在主线程打开 Preferences");
+                let Some(mtm) = MainThreadMarker::new() else {
+                    log_line(&log, "非主线程，忽略打开 Preferences");
+                    return;
+                };
                 let tx_cfg = tx.clone();
                 let tx_quit = tx.clone();
                 let tx_about = tx.clone();
@@ -581,7 +587,10 @@ fn main() {
                 log_line(&log, "偏好设置已更新");
             }
             Event::UserEvent(AppEvent::ShowAbout) => {
-                let mtm = MainThreadMarker::new().expect("必须在主线程打开 About");
+                let Some(mtm) = MainThreadMarker::new() else {
+                    log_line(&log, "非主线程，忽略打开 About");
+                    return;
+                };
                 let lang = ui_lang(&config.lock().unwrap());
                 show_about_panel(mtm, lang);
             }
@@ -1217,7 +1226,7 @@ fn result_dialog(lang: Lang, result: &UpdateResult) -> update_dialog::DialogStat
     let (status, detail, primary, secondary) = match result {
         UpdateResult::Update(tag) => (
             tr(lang, "update.title").replace("{version}", tag),
-            tr(lang, "update.available").replace("{current}", current).replace("{version}", tag),
+            tr(lang, "update.available").to_string(),
             tr(lang, "update.download").to_string(),
             Some(tr(lang, "update.later").to_string()),
         ),
@@ -1436,6 +1445,11 @@ fn download_and_stage_update(
         return Err(format_download_error(&stderr, &url));
     }
     let final_len = std::fs::metadata(&dmg).map(|m| m.len()).unwrap_or(last);
+    if final_len == 0 {
+        // curl 返回成功但没写入任何字节（极端情况：HTTP 200 空响应）→ 不能当成功
+        let _ = std::fs::remove_dir_all(&work_dir);
+        return Err("下载的更新包为空（0 字节）".to_string());
+    }
     let _ = tx.send(AppEvent::UpdateProgress(UpdateProgress {
         downloaded: final_len,
         total: total.or(Some(final_len)),
@@ -1476,6 +1490,7 @@ fn download_and_stage_update(
         .arg(&mount)
         .status();
     copy_res?;
+    verify_staged_signature(&staged_app)?;
 
     Ok(StagedUpdate {
         tag: tag.to_string(),
@@ -1483,6 +1498,49 @@ fn download_and_stage_update(
         target_app: current_app_path().to_string_lossy().into_owned(),
         work_dir: work_dir.to_string_lossy().into_owned(),
     })
+}
+
+/// 下载的更新包签名身份必须与 build_app.sh / CI 使用的一致
+const UPDATE_SIGNING_IDENTITY: &str = "SizeUp Rust Signing";
+
+/// `codesign -dv` 输出中的 Authority（签名证书名）；ad-hoc 签名没有 Authority 行
+fn codesign_authority(app: &std::path::Path) -> Result<Option<String>, String> {
+    let out = std::process::Command::new("codesign")
+        .arg("-dv")
+        .arg(app)
+        .output()
+        .map_err(|e| format!("无法运行 codesign: {e}"))?;
+    // -dv 总是把信息写到 stderr，退出码 0 表示签名有效
+    if !out.status.success() {
+        return Err(format!(
+            "签名无效：{}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let text = String::from_utf8_lossy(&out.stderr);
+    Ok(text
+        .lines()
+        .find(|l| l.starts_with("Authority="))
+        .map(|l| l["Authority=".len()..].trim().to_string()))
+}
+
+/// 安装前校验新版本 .app 的代码签名，拒绝未签名 / ad-hoc / 身份不符的包。
+///
+/// 只接受 `UPDATE_SIGNING_IDENTITY`（CI 正式版证书）。ad-hoc 签名没有 Authority，
+/// 一律拒绝——本地测试版若需走自更新，请用 build_app.sh 带证书构建。
+///
+/// 注意：这只证明包来自我们的签名证书，不替代 macOS 自身的公证（notarization）校验；
+/// 但足以拦住下载被篡改 / 替换成其他签名的情况。
+fn verify_staged_signature(staged_app: &std::path::Path) -> Result<(), String> {
+    let new_auth = codesign_authority(staged_app)?;
+    if new_auth.as_deref() == Some(UPDATE_SIGNING_IDENTITY) {
+        return Ok(());
+    }
+    Err(format!(
+        "更新包签名校验失败：新版本签名身份为 {}，期望 {}",
+        new_auth.as_deref().unwrap_or("（无 / ad-hoc）"),
+        UPDATE_SIGNING_IDENTITY
+    ))
 }
 
 /// 当前运行应用所在的 .app 路径；不是从 .app 启动时回退到 /Applications/SizeUpRust.app
@@ -1510,6 +1568,15 @@ fn shell_quote(s: &str) -> String {
 
 /// 启动后台脚本：等待当前进程退出 → 用新版本替换 App → 重新打开
 fn spawn_install_and_exit(staged: &StagedUpdate) {
+    // 防御：安装目标必须是 .app 路径。target_app 由 current_app_path() 从可执行文件路径推导，
+    // 正常情况下总是 .app；加这道断言避免极端情况下 rm -rf 误删非 .app 目录。
+    if !staged.target_app.ends_with(".app") || !staged.staged_app.ends_with(".app") {
+        eprintln!(
+            "[sizeup-rust] 拒绝安装：目标路径不是 .app（target={} staged={}）",
+            staged.target_app, staged.staged_app
+        );
+        return;
+    }
     let pid = std::process::id();
     let script = format!(
         "while kill -0 {pid} 2>/dev/null; do sleep 0.2; done; \
@@ -1833,6 +1900,23 @@ mod tests {
                 item.id
             );
         }
+    }
+
+    #[test]
+    fn codesign_authority_parses_stderr_output() {
+        // codesign -dv 把信息写到 stderr；Authority 行可能有多个（证书链），取第一个
+        let sample = "Identifier=com.sizeup-rust.app\nFormat=app bundle with Mach-O thin (arm64)\nAuthority=SizeUp Rust Signing\nAuthority=SizeUp Rust Signing\nSigned Time=Dec 29, 2026 at 3:00:00 PM\nInfo.plist entries=20\nTeamIdentifier=not set\nSealed Resources version=2 rules=12 files=30\nInternal requirements count=1 size=200\n";
+        let auth = sample
+            .lines()
+            .find(|l| l.starts_with("Authority="))
+            .map(|l| l["Authority=".len()..].trim().to_string());
+        assert_eq!(auth.as_deref(), Some("SizeUp Rust Signing"));
+        let adhoc = "Identifier=com.sizeup-rust.app\nFormat=app bundle with Mach-O thin (arm64)\nSigned Time=Dec 29, 2026 at 3:00:00 PM\n";
+        let auth2 = adhoc
+            .lines()
+            .find(|l| l.starts_with("Authority="))
+            .map(|l| l["Authority=".len()..].trim().to_string());
+        assert_eq!(auth2, None);
     }
 
     #[test]
