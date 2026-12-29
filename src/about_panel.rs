@@ -17,7 +17,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     NSAttributedString, NSData, NSDictionary, NSMutableAttributedString, NSMutableDictionary,
-    NSPoint, NSRange, NSRect, NSSize, NSString,
+    NSLocale, NSPoint, NSRange, NSRect, NSSize, NSString,
 };
 
 const GITHUB_URL: &str = "https://github.com/youmikuang/SizeUpRust";
@@ -68,13 +68,72 @@ fn label(mtm: MainThreadMarker, text: &str, size: f64, bold: bool, frame: NSRect
     l
 }
 
-/// 把 VERSIONLOG.md 转成带层级样式的富文本
-fn build_release_notes() -> Retained<NSMutableAttributedString> {
+/// 从双语的 VERSIONLOG.md 中取出指定语言的分节。
+///
+/// 文件格式为 `## 中文` / `## English` 两个二级标题，各标题下是该语言的条目。
+/// 若找不到对应分节，回退到整份内容，保证 About 窗口永远不会空白。
+fn release_notes_for_lang(lang: Lang) -> String {
+    let heading = match lang {
+        Lang::Chinese => "## 中文",
+        Lang::English => "## English",
+        Lang::System => {
+            // 跟随系统时，按 macOS 当前首选语言判断；判断不出来默认英文
+            let zh = NSLocale::preferredLanguages()
+                .firstObject()
+                .map(|s| s.to_string().to_lowercase().starts_with("zh"))
+                .unwrap_or(false);
+            if zh { "## 中文" } else { "## English" }
+        }
+    };
+    let mut out = String::new();
+    let mut in_section = false;
+    for line in VERSIONLOG.lines() {
+        let t = line.trim();
+        if t.starts_with("## ") {
+            in_section = t == heading;
+            continue;
+        }
+        if in_section {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if out.trim().is_empty() { VERSIONLOG.to_string() } else { out }
+}
+
+#[cfg(test)]
+mod notes_tests {
+    use super::*;
+
+    /// 中文条目只含「## 中文」分节下的内容，不混入英文
+    #[test]
+    fn picks_chinese_section_only() {
+        let zh = release_notes_for_lang(Lang::Chinese);
+        assert!(zh.contains("修复多窗口环境下"), "应包含中文条目: {zh}");
+        assert!(!zh.contains("Fixed SnapBack"), "不应混入英文条目: {zh}");
+        let en = release_notes_for_lang(Lang::English);
+        assert!(en.contains("Fixed SnapBack"), "应包含英文条目: {en}");
+        assert!(!en.contains("修复多窗口环境下"), "不应混入中文条目: {en}");
+    }
+
+    /// 分节标题不在条目正文中出现
+    #[test]
+    fn section_headings_are_not_rendered() {
+        for lang in [Lang::Chinese, Lang::English] {
+            let body = release_notes_for_lang(lang);
+            assert!(!body.contains("## 中文") && !body.contains("## English"), "{body}");
+        }
+    }
+}
+
+/// 把 VERSIONLOG.md 中当前语言的条目转成带层级样式的富文本
+fn build_release_notes(lang: Lang) -> Retained<NSMutableAttributedString> {
     let out = NSMutableAttributedString::initWithString(
         NSMutableAttributedString::alloc(),
         &NSString::from_str(""),
     );
-    for raw in VERSIONLOG.lines() {
+    let notes = release_notes_for_lang(lang);
+    for raw in notes.lines() {
         let line = raw.trim_end();
         if line.is_empty() {
             continue;
@@ -259,7 +318,7 @@ pub fn show(mtm: MainThreadMarker, lang: Lang) {
             tc.setContainerSize(NSSize::new(w, 1_000_000.0));
         }
     }
-    let notes = build_release_notes();
+    let notes = build_release_notes(lang);
     unsafe {
         if let Some(storage) = text_view.textStorage() {
             storage.setAttributedString(&notes);

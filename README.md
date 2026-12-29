@@ -1,5 +1,7 @@
 # SizeUpRust
 
+**中文** | [English](README.en.md)
+
 SizeUpRust 是一款 macOS 菜单栏窗口管理工具，用 Rust 编写的 [SizeUp](https://www.irradiatedsoftware.com/sizeup/) 复刻版。通过全局快捷键或菜单栏图标，可以把当前窗口快速移动到屏幕的左半边、右半边、四分之一区域，也可以全屏、居中或发送到相邻显示器和桌面空间。
 
 应用只在菜单栏显示一个图标，不占用 Dock 位置。

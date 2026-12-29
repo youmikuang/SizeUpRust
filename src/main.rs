@@ -2119,13 +2119,29 @@ mod tests {
         assert!(!source.contains("CHANGELOG.md"), "CHANGELOG.md 只记录提交信息，不应在 About 页展示");
         let versionlog = include_str!("../VERSIONLOG.md");
         assert!(
-            versionlog.lines().any(|l| l.trim_start().starts_with("- ")),
-            "VERSIONLOG.md 必须包含当前版本的更新内容"
+            versionlog.contains("## 中文") && versionlog.contains("## English"),
+            "VERSIONLOG.md 必须包含「## 中文」和「## English」两个语言分节"
         );
-        assert!(
-            !versionlog.contains("## "),
-            "VERSIONLOG.md 只保留更新内容，不要版本标题"
-        );
+        for section in ["## 中文", "## English"] {
+            let body = versionlog
+                .split(section)
+                .nth(1)
+                .and_then(|rest| rest.split("## ").next())
+                .unwrap_or("");
+            assert!(
+                body.lines().any(|l| l.trim_start().starts_with("- ")),
+                "VERSIONLOG.md 的 {section} 分节必须有更新条目"
+            );
+        }
+    }
+
+    /// About 窗口按界面语言只展示 VERSIONLOG.md 中对应语言的条目
+    #[test]
+    fn release_notes_pick_language_section() {
+        let src = include_str!("about_panel.rs");
+        assert!(src.contains("fn release_notes_for_lang(lang: Lang)"), "About 页应按语言选取更新内容");
+        assert!(src.contains("Lang::Chinese => \"## 中文\""));
+        assert!(src.contains("Lang::English => \"## English\""));
     }
 
     #[test]
