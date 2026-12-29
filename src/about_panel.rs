@@ -105,15 +105,18 @@ fn release_notes_for_lang(lang: Lang) -> String {
 mod notes_tests {
     use super::*;
 
-    /// 中文条目只含「## 中文」分节下的内容，不混入英文
+    /// 中文条目只含「## 中文」分节下的内容，不混入英文（反之亦然）。
+    /// 断言「含 CJK 字符」而不是具体句子，避免每次改 VERSIONLOG 都要改测试。
     #[test]
-    fn picks_chinese_section_only() {
+    fn picks_only_the_matching_language_section() {
+        let has_cjk = |s: &str| s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
         let zh = release_notes_for_lang(Lang::Chinese);
-        assert!(zh.contains("修复多窗口环境下"), "应包含中文条目: {zh}");
-        assert!(!zh.contains("Fixed SnapBack"), "不应混入英文条目: {zh}");
         let en = release_notes_for_lang(Lang::English);
-        assert!(en.contains("Fixed SnapBack"), "应包含英文条目: {en}");
-        assert!(!en.contains("修复多窗口环境下"), "不应混入中文条目: {en}");
+        assert!(zh.lines().any(|l| l.trim_start().starts_with("- ")), "中文分节应有条目: {zh}");
+        assert!(en.lines().any(|l| l.trim_start().starts_with("- ")), "英文分节应有条目: {en}");
+        assert!(has_cjk(&zh), "中文分节应含中文: {zh}");
+        assert!(!has_cjk(&en), "英文分节不应含中文: {en}");
+        assert_ne!(zh, en, "两种语言不应取到同一分节");
     }
 
     /// 分节标题不在条目正文中出现

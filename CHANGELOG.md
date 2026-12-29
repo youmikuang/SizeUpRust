@@ -13,6 +13,15 @@ User-facing release notes live in VERSIONLOG.md, which feeds both the About wind
 VERSIONLOG.md 只保留当前版本的更新内容（不写版本标题），分为「## 中文」和「## English」两个分节；
 「关于」窗口按界面语言只展示对应分节，GitHub Release 说明展示完整双语内容。
 
+## 0.1.10 — 2026-12-29
+
+- README / VERSIONLOG / CHANGELOG 改为双语版
+  README / VERSIONLOG / CHANGELOG are now bilingual
+- 36f0b09 docs: README / VERSIONLOG / CHANGELOG 改为双语版
+  36f0b09 docs: make README / VERSIONLOG / CHANGELOG bilingual
+- 33aa164 chore: 同步 Cargo.lock 版本号
+  33aa164 chore: sync Cargo.lock version
+
 ## 0.1.9 — 2026-12-29
 
 - 代码审查修复：窗口键截断、四分屏比例污染、主线程标记 UB、更新签名校验

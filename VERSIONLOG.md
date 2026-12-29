@@ -1,13 +1,11 @@
 ## 中文
 
-- 修复多窗口环境下 SnapBack 与三分屏循环状态互相覆盖的问题
-- 修复四分屏尺寸被上一次分屏比例干扰的问题
-- 「软件更新」安装前校验新版本签名，拒绝来源不明的更新包
-- 若干稳定性与代码整理
+- README 新增英文版，可从中文 README 顶部切换
+- 「关于」窗口的更新内容支持中英双语，按界面语言显示对应版本
+- 更新日志（CHANGELOG）每条提交改为中英双语对照
 
 ## English
 
-- Fixed SnapBack and thirds-cycling state being overwritten between multiple windows
-- Fixed quarter-screen sizes being affected by the previous split ratio
-- Software Update now verifies the new version's code signature before installing, rejecting packages from unknown sources
-- Stability improvements and code cleanup
+- Added an English README, linked from the top of the Chinese README
+- Release notes in the About window are now bilingual and shown in the interface language
+- CHANGELOG entries are now listed in both Chinese and English
